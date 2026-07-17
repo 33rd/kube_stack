@@ -22,8 +22,8 @@ The instructions below outline the exact steps to deploy this stack from scratch
 Clone this repository to your clean instance and navigate into it:
 
 ```bash
-git clone <YOUR_REPOSITORY_URL> kube-stack
-cd kube-stack
+git clone https://github.com/33rd/kube_stack.git
+cd kube_stack
 
 ```
 
