@@ -1,0 +1,165 @@
+---
+# 1. OpenSearch Configuration
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: opensearch-config
+data:
+  opensearch.yml: |
+    cluster.name: opensearch-cluster
+    node.roles: [ master, data, ingest ]
+    discovery.seed_hosts: opensearch-cluster-headless
+    cluster.initial_master_nodes: ["opensearch-0", "opensearch-1", "opensearch-2"]
+    network.host: 0.0.0.0
+
+    compatibility.override_main_response_version: true
+
+    plugins.security.ssl.transport.pemcert_filepath: /usr/share/opensearch/config/certs/transport.pem
+    plugins.security.ssl.transport.pemkey_filepath: /usr/share/opensearch/config/certs/transport-key.pem
+    plugins.security.ssl.transport.pemtrustedcas_filepath: /usr/share/opensearch/config/certs/root-ca.pem
+    plugins.security.ssl.transport.enforce_hostname_verification: false
+    plugins.security.ssl.transport.resolve_hostname: false
+
+    plugins.security.ssl.http.enabled: true
+    plugins.security.ssl.http.pemcert_filepath: /usr/share/opensearch/config/certs/http.pem
+    plugins.security.ssl.http.pemkey_filepath: /usr/share/opensearch/config/certs/http-key.pem
+    plugins.security.ssl.http.pemtrustedcas_filepath: /usr/share/opensearch/config/certs/root-ca.pem
+    plugins.security.allow_default_init_securityindex: true
+
+    plugins.security.authcz.admin_dn:
+      - 'CN=A,OU=DEV,O=FIDOS,L=JYVASKYLA,ST=KESKIS,C=FI'
+    plugins.security.nodes_dn:
+      - 'CN=node1,O=Fidos Oy,C=FI'
+      - 'CN=opensearch,OU=DEV,O=FIDOS,L=JYVASKYLA,ST=KESKIS,C=FI'
+      - 'CN=opensearchvara,OU=DEV,O=FIDOS,L=JYVASKYLA,ST=KESKIS,C=FI'
+      - 'CN=opensearchvara2,OU=DEV,O=FIDOS,L=JYVASKYLA,ST=KESKIS,C=FI'
+      - 'CN=opensearchdashboards,OU=DEV,O=FIDOS,L=JYVASKYLA,ST=KESKIS,C=FI'
+      - 'CN=logstash,OU=DEV,O=FIDOS,L=JYVASKYLA,ST=KESKIS,C=FI'
+
+---
+# 2. OpenSearch StatefulSet
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: opensearch
+spec:
+  serviceName: opensearch-cluster-headless
+  replicas: 3
+  selector:
+    matchLabels:
+      app: opensearch
+  template:
+    metadata:
+      labels:
+        app: opensearch
+    spec:
+      # Security context ensures correct file permissions for volumes
+      securityContext:
+        fsGroup: 1000
+      # Forced distribution across different nodes
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchExpressions:
+              - key: app
+                operator: In
+                values:
+                - opensearch
+            topologyKey: "kubernetes.io/hostname"
+      initContainers:
+      - name: init-sysctl
+        image: busybox:1.36
+        command:
+        - sysctl
+        - -w
+        - vm.max_map_count=262144
+        securityContext:
+          privileged: true
+      containers:
+      - name: opensearch
+        image: opensearchproject/opensearch:2.19.6
+        ports:
+        - containerPort: 9200
+          name: http
+        - containerPort: 9300
+          name: transport
+        env:
+        - name: node.name
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: OPENSEARCH_JAVA_OPTS
+          value: "-Xms1g -Xmx1g"
+        # Resource limits
+        resources:
+          requests:
+            cpu: "500m"
+            memory: "1500Mi"
+          limits:
+            cpu: "1"
+            memory: "2Gi"
+        volumeMounts:
+        - name: config-volume
+          mountPath: /usr/share/opensearch/config/opensearch.yml
+          subPath: opensearch.yml
+          readOnly: true
+        - name: internal-users-volume
+          mountPath: /usr/share/opensearch/config/opensearch-security/internal_users.yml
+          subPath: internal_users.yml
+          readOnly: true
+        - name: certs-volume
+          mountPath: /usr/share/opensearch/config/certs
+          readOnly: true
+        - name: opensearch-data
+          mountPath: /usr/share/opensearch/data
+      volumes:
+      - name: config-volume
+        configMap:
+          name: opensearch-config
+      - name: internal-users-volume
+        secret:
+          secretName: opensearch-internal-users
+      - name: certs-volume
+        secret:
+          secretName: opensearch-certs
+  volumeClaimTemplates:
+  - metadata:
+      name: opensearch-data
+    spec:
+      accessModes: [ "ReadWriteOnce" ]
+      resources:
+        requests:
+          storage: 50Gi
+
+---
+# 3. Headless Service for internal cluster networking
+apiVersion: v1
+kind: Service
+metadata:
+  name: opensearch-cluster-headless
+spec:
+  clusterIP: None
+  selector:
+    app: opensearch
+  ports:
+    - port: 9200
+      name: http
+      targetPort: 9200
+    - port: 9300
+      name: transport
+      targetPort: 9300
+
+---
+# 4. Service for other components (Logstash, Dashboards)
+apiVersion: v1
+kind: Service
+metadata:
+  name: opensearch
+spec:
+  type: ClusterIP
+  selector:
+    app: opensearch
+  ports:
+    - port: 9200
+      name: http
