@@ -31,8 +31,8 @@ For production workloads and proper High Availability (HA) for stateful applicat
 Clone this repository to your clean Master node instance and navigate into it:
 
 ```bash
-git clone <YOUR_REPOSITORY_URL> kube-stack
-cd kube-stack
+git clone https://github.com/33rd/kube_stack.git
+cd kube_stack
 chmod +x scripts/*.sh
 
 ```
@@ -51,7 +51,7 @@ sudo ./scripts/prepare_node.sh
 Install the K3s Server (Control Plane):
 
 ```bash
-curl -sfL [https://get.k3s.io](https://get.k3s.io) | sh -
+curl -sfL https://get.k3s.io | sh -
 
 ```
 
@@ -76,8 +76,6 @@ kubectl get nodes
 First, clone the repository on your **Worker Node** and run the preparation script just like on the master:
 
 ```bash
-git clone <YOUR_REPOSITORY_URL> kube-stack
-cd kube-stack
 chmod +x scripts/*.sh
 sudo ./scripts/prepare_node.sh
 
@@ -93,7 +91,7 @@ sudo cat /var/lib/rancher/k3s/server/node-token
 Now, on the **Worker Node**, run the K3s agent installer. Replace `<MASTER_IP>` with the master node's internal IP address, and `<NODE_TOKEN>` with the token you just retrieved:
 
 ```bash
-curl -sfL [https://get.k3s.io](https://get.k3s.io) | K3S_URL=https://<MASTER_IP>:6443 K3S_TOKEN=<NODE_TOKEN> sh -
+curl -sfL https://get.k3s.io | K3S_URL=https://<MASTER_IP>:6443 K3S_TOKEN=<NODE_TOKEN> sh -
 
 ```
 
