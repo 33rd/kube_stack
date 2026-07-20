@@ -1,4 +1,7 @@
 #!/bin/bash
+set -a
+source ../.env
+set +a
 
 # Define terminal colors
 RED='\033[0;31m'

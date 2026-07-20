@@ -119,9 +119,8 @@ You are now ready to deploy OpenSearch and the rest of the infrastructure.
 
 ```bash
 kubectl apply -f opensearch.yml
-# Apply other manifests as needed:
-# kubectl apply -f monitoring.yml
-# kubectl apply -f chainlink.yml
+# Apply other manifests when ready
+# kubectl apply -f -
 
 ```
 

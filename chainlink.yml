@@ -25,9 +25,9 @@ spec:
           - "node"
           - "start"
           - "-a"
-          - "/etc/chainlink/api/api-credentials.txt"
+          - "/etc/chainlink/api/api"
           - "-p"
-          - "/etc/chainlink/password/keystore-password.txt"
+          - "/etc/chainlink/password/password"
         ports:
         - containerPort: 6688
         - containerPort: 6689

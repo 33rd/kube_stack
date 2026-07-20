@@ -27,9 +27,9 @@ data:
     plugins.security.allow_default_init_securityindex: true
 
     plugins.security.authcz.admin_dn:
-      - 'CN=A,OU=DEV,O=FIDOS,L=JYVASKYLA,ST=KESKIS,C=FI'
+      - 'CN=opensearch-transport,O=Fidos Oy,C=FI'
     plugins.security.nodes_dn:
-      - 'CN=node1,O=Fidos Oy,C=FI'
+      - 'CN=opensearch-transport,O=Fidos Oy,C=FI'
       - 'CN=opensearch,OU=DEV,O=FIDOS,L=JYVASKYLA,ST=KESKIS,C=FI'
       - 'CN=opensearchvara,OU=DEV,O=FIDOS,L=JYVASKYLA,ST=KESKIS,C=FI'
       - 'CN=opensearchvara2,OU=DEV,O=FIDOS,L=JYVASKYLA,ST=KESKIS,C=FI'

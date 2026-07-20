@@ -1,5 +1,5 @@
 ---
-# 1. Filebeatin konfiguraatio
+# 1. Filebeat configuration
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -7,10 +7,13 @@ metadata:
 data:
   filebeat.yml: |
     filebeat.inputs:
-    - type: container
+    - type: filestream
+      id: k8s-container-logs
       paths:
         - /var/log/containers/*.log
-
+      parsers:
+        - container:
+            stream: all
     processors:
       - add_kubernetes_metadata:
           host: ${NODE_NAME}
@@ -24,7 +27,7 @@ data:
     logging.level: warning
 
 ---
-# 2. Filebeatin DaemonSet
+# 2. Filebeat DaemonSet
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -38,6 +41,7 @@ spec:
       labels:
         app: filebeat
     spec:
+      serviceAccountName: beats-sa
       containers:
       - name: filebeat
         image: docker.elastic.co/beats/filebeat:9.4.3
