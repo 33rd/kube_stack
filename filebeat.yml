@@ -1,5 +1,5 @@
 ---
-# 1. Filebeat configuration
+# 1. Filebeat configuration (Brute-force mode)
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -8,23 +8,27 @@ data:
   filebeat.yml: |
     filebeat.inputs:
     - type: filestream
-      id: k8s-container-logs
+      id: brute-force-k3s-logs
+      # Read directly from the actual pod folders, bypassing the containers symlink directory
       paths:
-        - /var/log/containers/*.log
+        - /var/log/pods/*/*/*.log
       parsers:
         - container:
             stream: all
+      # Force it to scan for new files every 2 seconds
+      scan_frequency: 2s
+
     processors:
       - add_kubernetes_metadata:
           host: ${NODE_NAME}
           matchers:
           - logs_path:
-              logs_path: "/var/log/containers/"
+              logs_path: "/var/log/pods/"
 
     output.logstash:
       hosts: ["logstash-service:5044"]
 
-    logging.level: warning
+    logging.level: info
 
 ---
 # 2. Filebeat DaemonSet
@@ -61,19 +65,21 @@ spec:
           mountPath: /etc/filebeat.yml
           readOnly: true
           subPath: filebeat.yml
-        - name: varlogcontainers
-          mountPath: /var/log/containers
-          readOnly: true
+        # Mount the actual source directory directly
         - name: varlogpods
           mountPath: /var/log/pods
+          readOnly: true
+        # Ensure any K3s containerd symlink destinations are available
+        - name: varlibrancher
+          mountPath: /var/lib/rancher/k3s
           readOnly: true
       volumes:
       - name: config
         configMap:
           name: filebeat-config
-      - name: varlogcontainers
-        hostPath:
-          path: /var/log/containers
       - name: varlogpods
         hostPath:
           path: /var/log/pods
+      - name: varlibrancher
+        hostPath:
+          path: /var/lib/rancher/k3s
