@@ -1,218 +1,235 @@
-# Kubernetes Infrastructure Stack (K3s)
+# Kube Stack - K3s Infrastructure & Workloads
 
-This repository contains a full infrastructure stack migrated to Kubernetes (K3s). It includes OpenSearch, CloudNativePG (PostgreSQL), Chainlink, Node.js applications, and monitoring tools.
+This repository contains the complete Infrastructure as Code (IaC) and Kubernetes manifests to deploy a highly available K3s cluster. The stack includes **OpenSearch**, **CloudNativePG (PostgreSQL)**, **Chainlink**, and comprehensive monitoring tools (**Prometheus**, **Elastic Beats**).
 
-The instructions below outline the exact steps to deploy this stack from scratch on a clean, freshly provisioned Linux environment.
-
----
-
-## Architecture & Node Roles
-
-For production workloads and proper High Availability (HA) for stateful applications like CloudNativePG and OpenSearch, a **3-node cluster** is highly recommended.
-
-* **1x Master Node (Control Plane):** Runs the K3s API server and database. By default in K3s, the master node also acts as a worker and runs application pods.
-* **2x Worker Nodes (Agents):** Dedicated to running application workloads. Adding two workers ensures that if one node fails, your database and OpenSearch clusters remain operational.
-
-## Prerequisites
-
-* **OS:** Clean Ubuntu/Debian server instances.
-* **Access:** `root` or `sudo` privileges on all nodes.
-* **Hardware:** Minimum 4 CPU cores and 8GB RAM per node recommended.
-* **Ports:** Ensure ports `22`, `80`, `443`, `6443`, `8472` (UDP), `10250`, and `51820` (UDP) are open in your cloud firewall between the nodes.
+The deployment is split into two logical layers:
+1. **Infrastructure & OS Layer:** Provisioned via **Terraform** (creating KVM/libvirt virtual machines) and configured via **Ansible** (installing K3s).
+2. **Application Layer:** Managed via **Kubernetes Manifests** (`kubectl`) applied from your local machine.
 
 ---
 
-## Deployment Steps
+## Architecture Overview
 
-⚠️ **Important:** Please follow these steps in the exact order presented.
+The cluster runs on a KVM hypervisor (Monsteri/Threadripper) on an internal network (`192.168.122.x`). 
+* **1x Master Node (Control Plane):** `k3s-master` (Manages the cluster and API).
+* **2x Worker Nodes:** `k3s-worker-1`, `k3s-worker-2` (Run the actual application workloads).
 
-### 1. Repository Setup (On Master Node)
+All traffic from your local management machine (WSL) is routed securely through an SSH jump host (`tr`). The Kubernetes API traffic is securely forwarded via a local SSH tunnel.
 
-Clone this repository to your clean Master node instance and navigate into it:
+---
+
+## Phase 1: Zero-to-Hero WSL Preparation
+
+A fresh WSL Ubuntu installation requires SSH configuration and specific tooling to communicate with the hypervisor and the cluster.
+
+### 1. Generate SSH Keys
+If your fresh WSL instance does not have an SSH key, generate one:
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/uusi_threadripper_2026 -N ""
+
+```
+
+*(Ensure the public key `~/.ssh/uusi_threadripper_2026.pub` is added to the `~/.ssh/authorized_keys` on your `tr` hypervisor).*
+
+### 2. Configure SSH ProxyJump
+
+Your WSL instance needs to know how to route traffic to the internal KVM network. Create or edit your SSH config:
 
 ```bash
-git clone https://github.com/33rd/kube_stack.git
+nano ~/.ssh/config
+
+```
+
+Paste the following exact configuration, which routes all internal `192.168.122.*` traffic through your `tr` jump host:
+
+```sshconfig
+Host tr
+    HostName 192.168.0.194
+    User fidos
+    Port 7278
+    IdentityFile ~/.ssh/uusi_threadripper_2026
+
+Host k3s-master
+    HostName 192.168.122.114
+    User ubuntu
+    ProxyJump tr
+    IdentityFile ~/.ssh/uusi_threadripper_2026
+
+Host k3s-worker-1
+    HostName 192.168.122.227
+    User ubuntu
+    ProxyJump tr
+    IdentityFile ~/.ssh/uusi_threadripper_2026
+
+Host k3s-worker-2
+    HostName 192.168.122.208
+    User ubuntu
+    ProxyJump tr
+    IdentityFile ~/.ssh/uusi_threadripper_2026
+
+Host 192.168.122.*
+    User ubuntu
+    ProxyJump tr
+    IdentityFile ~/.ssh/uusi_threadripper_2026
+    StrictHostKeyChecking no
+    UserKnownHostsFile /dev/null
+
+```
+
+Set the correct permissions for the config file:
+
+```bash
+chmod 600 ~/.ssh/config
+
+```
+
+### 3. Install Required Tooling
+
+Clone this repository and run the setup script. This script installs the necessary HashiCorp repositories, Ansible PPAs, `genisoimage` (for cloud-init), and `kubectl`.
+
+```bash
+git clone [https://github.com/33rd/kube_stack.git](https://github.com/33rd/kube_stack.git)
 cd kube_stack
 chmod +x scripts/*.sh
+sudo ./scripts/setup_infra_wsl.sh
 
 ```
 
-### 2. Master Node Setup
+---
 
-The `prepare_node.sh` script automates the installation of base dependencies, configures the firewall, disables swap memory, and sets kernel parameters (`sysctl`).
+## Phase 2: Infrastructure Provisioning
 
-Run the preparation script on the **Master Node**:
+With the tools installed, we will now ask Terraform to create the virtual machines on the hypervisor, and Ansible to install the Kubernetes components inside them.
+
+### 1. Create the Virtual Machines
+
+Navigate to the directory containing your Terraform files (e.g., `k3s.tf`) and run:
 
 ```bash
-sudo ./scripts/prepare_node.sh
+terraform init
+terraform apply
 
 ```
 
-Install the K3s Server (Control Plane):
+Type `yes` when prompted. Terraform will output the IP addresses of the 3 newly created VMs.
+
+### 2. Install the K3s Cluster
+
+Ensure your `inventory.ini` has the correct IPs generated by Terraform. Then run the playbook to configure the Master and Worker nodes:
 
 ```bash
-curl -sfL https://get.k3s.io | sh -
+ansible-playbook -i inventory.ini playbook.yml
 
 ```
 
-Configure `kubectl` access for your current user to avoid TLS errors:
+---
+
+## Phase 3: Kubectl Configuration & SSH Tunneling
+
+To control the cluster from your WSL environment, you need the authentication configuration and an active tunnel to bypass the internal network isolation.
+
+### 1. Fetch the Kubeconfig
+
+Run the following commands on your WSL machine to securely copy the cluster configuration from the master node:
 
 ```bash
-sudo cp /etc/rancher/k3s/k3s.yaml ~/.kube/config
-sudo chown $(id -u):$(id -g) ~/.kube/config
+mkdir -p ~/.kube
+ssh k3s-master "sudo cat /etc/rancher/k3s/k3s.yaml" > ~/.kube/config
+
+```
+
+### 2. Point Kubectl to the Local Tunnel
+
+Modify the configuration so `kubectl` looks at your local machine instead of the internal IP:
+
+```bash
+sed -i 's/127.0.0.1/127.0.0.1/g' ~/.kube/config  # Adjust if the fetched IP was different
 chmod 600 ~/.kube/config
 
 ```
 
-Verify the Master node is ready:
+### 3. Start the SSH Tunnel
+
+Establish a background SSH tunnel that forwards port `6443` from your local machine to the master node:
+
+```bash
+ssh -f -N -L 6443:192.168.122.114:6443 tr
+
+```
+
+*(Tip: To make this persistent, you can add `pgrep -f "ssh -N tr" > /dev/null || ssh -f -N -L 6443:192.168.122.114:6443 tr` to your `~/.bashrc`)*.
+
+Test your connection:
 
 ```bash
 kubectl get nodes
 
 ```
 
-### 3. Worker Node Setup (Repeat for each Worker)
+You should see all three nodes listed as `Ready`.
 
-First, clone the repository on your **Worker Node** and run the preparation script just like on the master:
+---
 
-```bash
-chmod +x scripts/*.sh
-sudo ./scripts/prepare_node.sh
+## Phase 4: Deploying Workloads (Kube Stack)
 
-```
+The final phase is deploying the databases, search engines, and applications into the Kubernetes cluster.
 
-To join the worker to the cluster, you need the **Node Token** from the Master. Run this on the **Master Node** to get the token:
+### 1. Configure the Environment
 
-```bash
-sudo cat /var/lib/rancher/k3s/server/node-token
-
-```
-
-Now, on the **Worker Node**, run the K3s agent installer. Replace `<MASTER_IP>` with the master node's internal IP address, and `<NODE_TOKEN>` with the token you just retrieved:
+Copy the environment template and fill it out:
 
 ```bash
-curl -sfL https://get.k3s.io | K3S_URL=https://<MASTER_IP>:6443 K3S_TOKEN=<NODE_TOKEN> sh -
-
-```
-
-Go back to your **Master Node** and verify all nodes have joined successfully:
-
-```bash
-kubectl get nodes
-
-```
-
-### 4. Environment Configuration (On Master Node)
-
-Back on the Master node, open the `.env` file:
-
-```bash
+cp .env.template .env
 nano .env
 
 ```
 
-**Critical: OpenSearch Hash Generation**
-Generate a secure Bcrypt hash for the OpenSearch admin user:
+**Important:** You must generate a secure bcrypt hash for the OpenSearch admin. Run this command to generate it, and paste it into your `.env` file enclosed in single quotes `''`:
 
 ```bash
 kubectl run hash-generator --rm -i --tty --image opensearchproject/opensearch:2.19.6 --restart=Never -- bash -c "sh /usr/share/opensearch/plugins/opensearch-security/tools/hash.sh -p YOUR_SECURE_PASSWORD"
 
 ```
 
-Copy the output and paste it into the `.env` file. **It must be enclosed in single quotes**:
+### 2. Execute the Deployment Script
 
-```env
-OPENSEARCH_ADMIN_HASH='<YOUR_GENERATED_HASH>'
-
-```
-
-Fill in the remaining credentials (Chainlink API, Keystore, database passwords, etc.) and save the file.
-
-### 5. Certificate Generation
-
-Generate the local Certificate Authority (CA) and all required service certificates:
+Run the automated deployment script from the root of the repository. This script sequentially generates certificates, imports secrets, waits for the database to spin up, and deploys the rest of the stack.
 
 ```bash
-./scripts/generate_all_certs.sh
-
-```
-
-### 6. Core Secrets Initialization
-
-Import your environment variables and certificates securely into the Kubernetes cluster:
-
-```bash
-./scripts/import_k8s_secrets.sh
-
-```
-
-### 7. Database Deployment
-
-Deploy the CloudNativePG operator and your database cluster **first**.
-
-```bash
-kubectl apply -f db.yml
-
-```
-
-**Wait for the database to be ready:**
-
-```bash
-kubectl get pods -w
-
-```
-
-Wait until the database pods (e.g., `pg-cluster-app-1`) show `1/1` under the READY column. Press `Ctrl+C` to exit watch mode.
-
-### 8. Chainlink Secret Generation
-
-Extract the auto-generated DB password and format it into the Kubernetes Secret `chainlink-secret-toml`.
-
-```bash
-./scripts/generate_chainlink_secret.sh
-
-```
-
-### 9. Deploy the Rest of the Stack
-
-Deploy OpenSearch, Chainlink, and the remaining infrastructure:
-
-```bash
-kubectl apply -f opensearch.yml
-<<<<<<< HEAD
-# Apply other manifests when ready
-# kubectl apply -f -
-=======
-kubectl apply -f chainlink.yml
-# Apply other manifests as needed:
-# kubectl apply -f monitoring.yml
->>>>>>> 900163b70d3490a5113f3c9db53ed1a9edb8abd3
+./scripts/deploy_workloads.sh
 
 ```
 
 ---
 
-## Verification & Management
+## 🛠️ Cheat Sheet & Troubleshooting
 
-Use the following commands on the Master node to monitor your cluster.
+Below are the most critical commands for day-to-day cluster administration.
 
-**Check all running pods:**
+### Application Management (Kubectl)
 
-```bash
-kubectl get pods -A
+| Command | Description |
+| --- | --- |
+| `kubectl get pods -A` | Lists all running application containers across the entire cluster. |
+| `kubectl get nodes -o wide` | Verifies node health, K3s versions, and IP allocations. |
+| `kubectl describe pod <pod-name>` | Detailed diagnostics for a specific pod (useful for `CrashLoopBackOff` errors). |
+| `kubectl logs -f <pod-name>` | Tails the logs of a specific pod in real-time. |
+| `kubectl get pvc` | Lists Persistent Volume Claims (your stateful storage blocks). |
+| `kubectl delete pod <pod-name>` | Forces a pod to restart (Kubernetes will automatically recreate it). |
 
-```
+### Infrastructure Management (Terraform)
 
-**Watch the OpenSearch startup logs:**
+| Command | Description |
+| --- | --- |
+| `terraform plan` | Previews infrastructure changes without applying them. |
+| `terraform apply` | Executes infrastructure changes (e.g., adding more RAM to a worker). |
+| `terraform destroy` | **WARNING:** Completely deletes the KVM virtual machines. |
 
-```bash
-kubectl logs -f statefulset/opensearch
+### OS & Node Management (Ansible)
 
-```
+| Command | Description |
+| --- | --- |
+| `ansible all -i inventory.ini -m ping` | Verifies SSH and Python connectivity to all VMs. |
+| `ansible workers -i inventory.ini -a "uptime"` | Executes an ad-hoc command (like `uptime` or `df -h`) on all worker nodes. |
+| `ansible-playbook -i inventory.ini update.yml` | (If created) Applies OS package updates across the cluster seamlessly. |
 
-**Check Persistent Volume Claims (PVCs):**
-
-```bash
-kubectl get pvc
-
-```
