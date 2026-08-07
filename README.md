@@ -51,7 +51,7 @@ A fresh Linux/WSL instance requires specific tooling and an initial SSH connecti
 Clone this repository and run the setup script. This script installs Terraform, Ansible, `genisoimage` (required for KVM cloud-init), and `kubectl`.
 
 ```bash
-git clone https://github.com/YOUR_GITHUB_USERNAME/kube_stack.git
+git clone https://github.com/33rd/kube_stack.git
 cd kube_stack
 chmod +x scripts/*.sh
 sudo ./scripts/setup_infra_wsl.sh
