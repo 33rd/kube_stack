@@ -1,0 +1,1854 @@
+.env:
+
+
+
+.env.template:
+
+# ==========================================================
+# Configuration Template
+# Copy this file to .env and fill in your values
+# ==========================================================
+
+# --- Infrastructure Configuration ---
+HYPERVISOR_USER="fidos"
+HYPERVISOR_IP=""
+HYPERVISOR_PORT="22"
+SSH_PRIVATE_KEY_PATH="~/.ssh/id_ed25519"
+SSH_PUBLIC_KEY_PATH="~/.ssh/id_ed25519.pub"
+
+# --- Database Configuration (CloudNativePG) ---
+POSTGRES_USER=appuser
+POSTGRES_PASSWORD=change_this_to_a_long_secure_password
+POSTGRES_DB=appdb
+
+# --- OpenSearch Configuration ---
+# This password is used for Dashboards/Logstash (stored in 'stack-secrets')
+OPENSEARCH_INITIAL_ADMIN_PASSWORD=change_this_to_a_long_secure_password
+
+# OpenSearch Admin Hash
+# Generate this hash by running the following command in your terminal:
+# kubectl run hash-generator --rm -i --tty --image opensearchproject/opensearch:2.19.6 --restart=Never -- bash -c "sh /usr/share/opensearch/plugins/opensearch-security/tools/hash.sh -p change_this_to_a_long_secure_password"
+#
+# IMPORTANT: You MUST wrap the hash in single quotes ('') because it contains $ characters!
+# Hash generated from 'change_this_to_a_long_secure_password'
+OPENSEARCH_ADMIN_HASH='$2y$12$0DwvRNJ733Gn/oO27.k9Zusx6mXaLrlm2AKHur7VgJd7qCqwxY5J.'
+
+# --- Chainlink Authentication ---
+CHAINLINK_API_EMAIL='admin@example.com'
+CHAINLINK_API_PASSWORD='ChangeThisStrongPassword123!'
+CHAINLINK_KEYSTORE_PASSWORD='ChangeThisKeystorePassword123!'
+
+# --- Chainlink Configuration ---
+# Sepolia
+CHAINLINK_CHAIN_ID=11155111
+CHAINLINK_TLS_PORT=6688
+CHAINLINK_SECURE_COOKIES=true
+
+# Infura or other provider URLs - CHANGE THIS
+WSURL='wss://sepolia.infura.io/ws/v3/you_key_here'
+HTTPURL='https://sepolia.infura.io/v3/your_key_here'
+
+
+.gitignore:
+
+.env
+certs/*
+
+
+README.md:
+
+# Kube Stack - K3s Infrastructure & Workloads
+
+This repository contains the complete Infrastructure as Code (IaC) and Kubernetes manifests to deploy a highly available K3s cluster from scratch. The stack includes **OpenSearch**, **CloudNativePG (PostgreSQL)**, **Chainlink**, and comprehensive monitoring tools (**Prometheus**, **Elastic Beats**).
+
+The deployment is split into two logical layers:
+
+1. **Infrastructure & OS Layer:** Provisioned via **Terraform** (creating KVM/libvirt virtual machines) and configured via **Ansible** (installing and clustering K3s).
+2. **Application Layer:** Managed via **Kubernetes Manifests** (`kubectl`) applied from your local management machine.
+
+---
+
+## 🏗️ Architecture Overview
+
+The infrastructure is designed to run on a Linux-based KVM/libvirt hypervisor. It deploys a 3-node cluster to ensure High Availability (HA) for stateful applications.
+
+* **1x Master Node (Control Plane):** Manages the cluster, API server, and lightweight workloads.
+* **2x Worker Nodes:** Dedicated to running heavy application workloads and database replicas.
+
+For security, the KVM virtual machines reside on an internal network. All traffic from your local management machine (e.g., WSL, macOS, or Linux desktop) is routed securely through a Bastion/Jump Host via SSH ProxyJump. Kubernetes API traffic is forwarded via a local SSH tunnel.
+
+---
+
+## 📋 Prerequisites
+
+Before starting, ensure your environments meet the following requirements.
+
+### Hardware Requirements (Hypervisor)
+
+You need a physical server or a bare-metal cloud instance running a KVM/libvirt daemon.
+
+* **CPU:** 8+ Cores (Modern AMD or Intel)
+* **RAM:** 32GB+ Minimum (64GB+ Recommended for full stack + databases)
+* **Storage:** 200GB+ SSD/NVMe (Provisioned for the KVM storage pool)
+* **OS:** Ubuntu 22.04/24.04 LTS or Debian 12 recommended.
+
+### Software Requirements (Local Management Machine)
+
+Your local machine (where you run these scripts from) needs the following:
+
+* A Linux environment (Ubuntu/Debian or WSL2 on Windows).
+* `ssh` client with a generated keypair.
+
+---
+
+## Phase 1: Local Environment Preparation
+
+A fresh Linux/WSL instance requires specific tooling and an initial SSH connection to your hypervisor.
+
+### 1. Install Required Tooling
+
+Clone this repository and run the setup script. This script installs Terraform, Ansible, `genisoimage` (required for KVM cloud-init), and `kubectl`.
+
+```bash
+git clone https://github.com/33rd/kube_stack.git
+cd kube_stack
+chmod +x scripts/*.sh
+sudo ./scripts/setup_infra_wsl.sh
+
+```
+
+### 2. Generate SSH Keys
+
+If you do not already have an SSH key on your local machine, generate one:
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N ""
+
+```
+
+*(Ensure the contents of `~/.ssh/id_ed25519.pub` are added to the `~/.ssh/authorized_keys` file on your Hypervisor).*
+
+### 3. Configure Initial Bastion SSH Access
+
+At this stage, you only know the IP address of your Hypervisor. Create or edit your SSH config:
+
+```bash
+mkdir -p ~/.ssh
+nano ~/.ssh/config
+
+```
+
+Add the entry for your Hypervisor (Jump Host):
+
+```sshconfig
+# The Bastion / Hypervisor Host
+Host jump-host
+    HostName <HYPERVISOR_PUBLIC_IP_OR_DOMAIN>
+    User <HYPERVISOR_USER>
+    Port <SSH_PORT>
+    IdentityFile ~/.ssh/id_ed25519
+
+```
+
+Secure the config file:
+
+```bash
+chmod 600 ~/.ssh/config
+
+```
+
+---
+
+## Phase 2: Infrastructure Provisioning
+
+With the tooling installed and the hypervisor reachable, we will instruct Terraform to create the virtual machines.
+
+### 1. Create the Virtual Machines
+
+Navigate to the directory containing your Terraform files (e.g., `infra/`) and initialize the provider:
+
+```bash
+terraform init
+terraform apply
+
+```
+
+Review the planned changes and type `yes`.
+
+### 2. Retrieve Internal IP Addresses
+
+Once Terraform finishes, it will assign internal network IPs to your new virtual machines. Depending on your Terraform configuration, these will be printed as outputs in your terminal (e.g., `192.168.122.x`). Write down the IP addresses assigned to:
+
+* The Master Node
+* Worker Node 1
+* Worker Node 2
+
+*(If Terraform does not output them automatically, you can find them by logging into your hypervisor and running `virsh net-dhcp-leases default`).*
+
+---
+
+## Phase 3: Finalize SSH Config & Install K3s
+
+Now that the virtual machines exist and you know their IP addresses, you must update your local configurations so Ansible can connect to them.
+
+### 1. Update SSH Config with Internal Nodes
+
+Open your SSH config again:
+
+```bash
+nano ~/.ssh/config
+
+```
+
+Append the routing rules for the internal VMs. Replace the `<PLACEHOLDERS>` with the IPs you retrieved from Terraform:
+
+```sshconfig
+# Internal K3s Nodes (Routed through jump-host)
+Host k3s-master
+    HostName <MASTER_INTERNAL_IP>
+    User ubuntu
+    ProxyJump jump-host
+    IdentityFile ~/.ssh/id_ed25519
+
+Host k3s-worker-1
+    HostName <WORKER_1_INTERNAL_IP>
+    User ubuntu
+    ProxyJump jump-host
+    IdentityFile ~/.ssh/id_ed25519
+
+Host k3s-worker-2
+    HostName <WORKER_2_INTERNAL_IP>
+    User ubuntu
+    ProxyJump jump-host
+    IdentityFile ~/.ssh/id_ed25519
+
+# General rule for the internal KVM Subnet
+Host <KVM_SUBNET>.*
+    User ubuntu
+    ProxyJump jump-host
+    IdentityFile ~/.ssh/id_ed25519
+    StrictHostKeyChecking no
+    UserKnownHostsFile /dev/null
+
+```
+
+### 2. Update Ansible Inventory
+
+Open your `inventory.ini` file and replace the placeholder IP addresses with your new VM IPs.
+
+### 3. Run the Ansible Playbook
+
+With routing established, run the playbook to configure the operating systems and install the K3s cluster:
+
+```bash
+ansible-playbook -i inventory.ini playbook.yml
+
+```
+
+---
+
+## Phase 4: Kubectl Configuration & SSH Tunneling
+
+To manage the Kubernetes cluster from your local machine, you must securely fetch the cluster authentication config and tunnel the API traffic.
+
+### 1. Fetch the Kubeconfig
+
+Run the following commands locally to fetch the config from the master node over SSH:
+
+```bash
+mkdir -p ~/.kube
+ssh k3s-master "sudo cat /etc/rancher/k3s/k3s.yaml" > ~/.kube/config
+
+```
+
+### 2. Point Kubectl to the Local Tunnel
+
+Modify the configuration so `kubectl` points to your `localhost` instead of the internal, unreachable master IP:
+
+```bash
+sed -i 's/127.0.0.1/127.0.0.1/g' ~/.kube/config  # If the fetched IP was different, replace the first IP with 127.0.0.1.
+chmod 600 ~/.kube/config
+
+```
+
+### 3. Start the SSH Tunnel
+
+Establish a background SSH tunnel that forwards port `6443` from your local machine to the master node inside the hypervisor network:
+
+```bash
+ssh -f -N -L 6443:<MASTER_INTERNAL_IP>:6443 jump-host
+
+```
+
+*(Tip: To make this persistent on reboot/terminal launch, add `pgrep -f "ssh -N jump-host" > /dev/null || ssh -f -N -L 6443:<MASTER_INTERNAL_IP>:6443 jump-host` to your `~/.bashrc`)*.
+
+Test your connection:
+
+```bash
+kubectl get nodes
+
+```
+
+You should see all three nodes listed with a status of `Ready`.
+
+---
+
+## Phase 5: Deploying Workloads (Kube Stack)
+
+The final phase is deploying the databases, search engines, and applications into the running cluster.
+
+### 1. Configure the Environment Variables
+
+Copy the environment template and fill it out:
+
+```bash
+cp .env.template .env
+nano .env
+
+```
+
+**Important - OpenSearch Hash:** You must generate a secure bcrypt hash for the OpenSearch admin user. Run this command locally, and paste the output into your `.env` file **enclosed in single quotes `''**`:
+
+```bash
+kubectl run hash-generator --rm -i --tty --image opensearchproject/opensearch:2.19.6 --restart=Never -- bash -c "sh /usr/share/opensearch/plugins/opensearch-security/tools/hash.sh -p YOUR_SECURE_PASSWORD"
+
+```
+
+### 2. Execute the Deployment Script
+
+Run the automated deployment script from the root of the repository. This script handles everything in the correct order: generating CA and service certificates, importing secrets, waiting for the PostgreSQL cluster to initialize, and deploying the rest of the stack (Chainlink, OpenSearch, etc.).
+
+```bash
+./scripts/deploy_workloads.sh
+
+```
+
+---
+
+## 🛠️ Cheat Sheet & Troubleshooting
+
+Below are the most critical commands for day-to-day cluster administration.
+
+### Application Management (Kubectl)
+
+| Command | Description |
+| --- | --- |
+| `kubectl get pods -A` | Lists all running application containers across the entire cluster. |
+| `kubectl get nodes -o wide` | Verifies node health, K3s versions, and internal IP allocations. |
+| `kubectl describe pod <pod-name>` | Shows detailed diagnostics for a specific pod (useful for `CrashLoopBackOff` errors). |
+| `kubectl logs -f <pod-name>` | Tails the stdout logs of a specific pod in real-time. |
+| `kubectl get pvc` | Lists Persistent Volume Claims (your stateful storage blocks). |
+| `kubectl delete pod <pod-name>` | Forces a pod to restart (Kubernetes will automatically recreate it). |
+
+### Infrastructure Management (Terraform)
+
+| Command | Description |
+| --- | --- |
+| `terraform plan` | Previews infrastructure changes without applying them. |
+| `terraform apply` | Executes infrastructure changes (e.g., provisioning more RAM/CPU to a worker). |
+| `terraform destroy` | **WARNING:** Completely deletes the KVM virtual machines and all stored data. |
+
+### OS & Node Management (Ansible)
+
+| Command | Description |
+| --- | --- |
+| `ansible all -i inventory.ini -m ping` | Verifies SSH and Python connectivity to all VMs. |
+| `ansible workers -i inventory.ini -a "uptime"` | Executes an ad-hoc command (like `uptime` or `df -h`) on all worker nodes. |
+
+
+beats-rbac.yml:
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: beats-sa
+  namespace: default
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: beats-role
+rules:
+- apiGroups: [""]
+  resources: ["nodes", "namespaces", "events", "pods"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["apps"]
+  resources: ["replicasets"]
+  verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: beats-role-binding
+subjects:
+- kind: ServiceAccount
+  name: beats-sa
+  namespace: default
+roleRef:
+  kind: ClusterRole
+  name: beats-role
+  apiGroup: rbac.authorization.k8s.io
+
+
+chainlink.yml:
+
+---
+# 1. Chainlink Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chainlink-node
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: chainlink-node
+  template:
+    metadata:
+      labels:
+        app: chainlink-node
+    spec:
+      containers:
+      - name: chainlink
+        image: smartcontract/chainlink:2.54.0
+        args:
+          - "-config"
+          - "/etc/chainlink/config.toml"
+          - "-secrets"
+          - "/etc/chainlink/secret.toml"
+          - "node"
+          - "start"
+          - "-a"
+          - "/etc/chainlink/api/api"
+          - "-p"
+          - "/etc/chainlink/password/password"
+        ports:
+        - containerPort: 6688
+        - containerPort: 6689
+        volumeMounts:
+        # Configuration mounts (generated by import script)
+        - name: config-volume
+          mountPath: "/etc/chainlink/config.toml"
+          subPath: config.toml
+          readOnly: true
+        # Database secrets mount (generated by chainlink secret script)
+        - name: secret-volume
+          mountPath: "/etc/chainlink/secret.toml"
+          subPath: secret.toml
+          readOnly: true
+        # API credentials mount (generated by import script)
+        - name: api-volume
+          mountPath: "/etc/chainlink/api"
+          readOnly: true
+        # Keystore password mount (generated by import script)
+        - name: password-volume
+          mountPath: "/etc/chainlink/password"
+          readOnly: true
+
+      volumes:
+      - name: config-volume
+        configMap:
+          name: chainlink-config
+      - name: secret-volume
+        secret:
+          secretName: chainlink-secret-toml
+      - name: api-volume
+        secret:
+          secretName: api-credentials
+      - name: password-volume
+        secret:
+          secretName: keystore-password
+
+---
+# 2. External Networking (NodePort Service)
+apiVersion: v1
+kind: Service
+metadata:
+  name: chainlink-service
+spec:
+  type: NodePort
+  selector:
+    app: chainlink-node
+  ports:
+    - name: http
+      protocol: TCP
+      port: 6688
+      targetPort: 6688
+      nodePort: 30001
+    - name: https
+      protocol: TCP
+      port: 6689
+      targetPort: 6689
+      nodePort: 30002
+
+
+dashboards.yml:
+
+---
+# 1. Dashboards config
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: opensearch-dashboards-config
+data:
+  opensearch_dashboards.yml: |
+    server.host: "0.0.0.0"
+    opensearch.hosts: ["https://opensearch:9200"]
+    opensearch.ssl.verificationMode: none
+    opensearch.username: "admin"
+    opensearch.password: "${OPENSEARCH_PASSWORD}"
+
+    opensearch.requestHeadersWhitelist: [ authorization, securitytenant ]
+    opensearch_security.multitenancy.enabled: true
+    opensearch_security.multitenancy.tenants.preferred: [Private, Global]
+    opensearch_security.readonly_mode.roles: [kibana_read_only]
+    opensearch_security.cookie.secure: false
+
+---
+# 2. Dashboards Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: opensearch-dashboards
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: opensearch-dashboards
+  template:
+    metadata:
+      labels:
+        app: opensearch-dashboards
+    spec:
+      containers:
+      - name: opensearch-dashboards
+        image: opensearchproject/opensearch-dashboards:2.19.6
+        ports:
+        - containerPort: 5601
+        env:
+          - name: OPENSEARCH_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: stack-secrets
+                key: opensearch-password
+        volumeMounts:
+        - name: config-volume
+          mountPath: /usr/share/opensearch-dashboards/config/opensearch_dashboards.yml
+          subPath: opensearch_dashboards.yml
+          readOnly: true
+      volumes:
+      - name: config-volume
+        configMap:
+          name: opensearch-dashboards-config
+
+---
+# 3. Networking
+apiVersion: v1
+kind: Service
+metadata:
+  name: opensearch-dashboards-service
+spec:
+  type: NodePort
+  selector:
+    app: opensearch-dashboards
+  ports:
+    - port: 5601
+      targetPort: 5601
+      # UI port!
+      nodePort: 30003
+
+
+db.yml:
+
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: pg-cluster
+spec:
+  instances: 3
+
+  affinity:
+    podAntiAffinityType: required
+
+  resources:
+    requests:
+      memory: "512Mi"
+      cpu: "250m"
+    limits:
+      memory: "1Gi"
+      cpu: "1"
+
+  storage:
+    storageClass: local-path
+    size: 10Gi
+
+
+filebeat.yml:
+
+---
+# 1. Filebeat configuration (Brute-force mode)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: filebeat-config
+data:
+  filebeat.yml: |
+    filebeat.inputs:
+    - type: filestream
+      id: brute-force-k3s-logs
+      # Read directly from the actual pod folders, bypassing the containers symlink directory
+      paths:
+        - /var/log/pods/*/*/*.log
+      parsers:
+        - container:
+            stream: all
+      # Force it to scan for new files every 2 seconds
+      scan_frequency: 2s
+
+    processors:
+      - add_kubernetes_metadata:
+          host: ${NODE_NAME}
+          matchers:
+          - logs_path:
+              logs_path: "/var/log/pods/"
+
+    output.logstash:
+      hosts: ["logstash-service:5044"]
+
+    logging.level: info
+
+---
+# 2. Filebeat DaemonSet
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: filebeat
+spec:
+  selector:
+    matchLabels:
+      app: filebeat
+  template:
+    metadata:
+      labels:
+        app: filebeat
+    spec:
+      serviceAccountName: beats-sa
+      containers:
+      - name: filebeat
+        image: docker.elastic.co/beats/filebeat:9.4.3
+        args: [
+          "-c", "/etc/filebeat.yml",
+          "-e",
+        ]
+        env:
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        securityContext:
+          runAsUser: 0
+        volumeMounts:
+        - name: config
+          mountPath: /etc/filebeat.yml
+          readOnly: true
+          subPath: filebeat.yml
+        # Mount the actual source directory directly
+        - name: varlogpods
+          mountPath: /var/log/pods
+          readOnly: true
+        # Ensure any K3s containerd symlink destinations are available
+        - name: varlibrancher
+          mountPath: /var/lib/rancher/k3s
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: filebeat-config
+      - name: varlogpods
+        hostPath:
+          path: /var/log/pods
+      - name: varlibrancher
+        hostPath:
+          path: /var/lib/rancher/k3s
+
+
+infra/cloud_init.cfg:
+
+#cloud-config
+users:
+  - name: ubuntu
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/bash
+    ssh_authorized_keys:
+      - ${pubkey}
+
+package_update: true
+package_upgrade: true
+packages:
+  - qemu-guest-agent
+  - curl
+  - wget
+  - htop
+  - jq
+
+runcmd:
+  - systemctl enable --now qemu-guest-agent
+
+
+infra/inventory.ini.template:
+
+[master]
+k3s-master ansible_host=${MASTER_IP} ansible_user=ubuntu
+
+[workers]
+k3s-worker-1 ansible_host=${WORKER_1_IP} ansible_user=ubuntu
+k3s-worker-2 ansible_host=${WORKER_2_IP} ansible_user=ubuntu
+
+[k3s_cluster:children]
+master
+workers
+
+[k3s_cluster:vars]
+ansible_ssh_private_key_file=${SSH_PRIVATE_KEY_PATH}
+ansible_ssh_common_args='-o StrictHostKeyChecking=no -o ProxyCommand="ssh -W %h:%p -q ${HYPERVISOR_USER}@${HYPERVISOR_IP} -p ${HYPERVISOR_PORT} -i ${SSH_PRIVATE_KEY_PATH} -o StrictHostKeyChecking=no"'
+
+
+infra/k3s.tf.template:
+
+# Download the Ubuntu 22.04 LTS Cloud Image
+resource "libvirt_volume" "ubuntu_image" {
+  name   = "ubuntu-22.04-base.qcow2"
+  pool   = "default"
+  source = "https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64.disk1.img"
+  format = "qcow2"
+}
+
+# Master Node Volume (40GB)
+resource "libvirt_volume" "master_vol" {
+  name           = "k3s-master.qcow2"
+  pool           = "default"
+  base_volume_id = libvirt_volume.ubuntu_image.id
+  size           = 42949672960
+}
+
+# Worker Node Volumes (50GB each)
+resource "libvirt_volume" "worker_vol" {
+  count          = 2
+  name           = "k3s-worker-${count.index + 1}.qcow2"
+  pool           = "default"
+  base_volume_id = libvirt_volume.ubuntu_image.id
+  size           = 53687091200
+}
+
+# Cloud-Init Disk (Injects SSH keys)
+resource "libvirt_cloudinit_disk" "commoninit" {
+  name           = "commoninit.iso"
+  pool           = "default"
+  user_data      = templatefile("${path.module}/cloud_init.cfg", {
+    # SSH_PUBLIC_KEY_PATH is injected dynamically via envsubst
+    pubkey = file("${SSH_PUBLIC_KEY_PATH}")
+  })
+  
+  network_config = <<EOF
+version: 2
+ethernets:
+  ens3:
+    dhcp4: true
+EOF
+}
+
+# Master Virtual Machine
+resource "libvirt_domain" "master" {
+  name      = "k3s-master"
+  memory    = "4096"
+  vcpu      = 2
+  autostart = true
+
+  network_interface {
+    network_name   = "default"
+    wait_for_lease = true
+  }
+
+  disk {
+    volume_id = libvirt_volume.master_vol.id
+  }
+
+  cloudinit = libvirt_cloudinit_disk.commoninit.id
+
+  console {
+    type        = "pty"
+    target_port = "0"
+    target_type = "serial"
+  }
+}
+
+# Worker Virtual Machines
+resource "libvirt_domain" "workers" {
+  count     = 2
+  name      = "k3s-worker-${count.index + 1}"
+  memory    = "8192"
+  vcpu      = 4
+  autostart = true
+
+  network_interface {
+    network_name   = "default"
+    wait_for_lease = true
+  }
+
+  disk {
+    volume_id = libvirt_volume.worker_vol[count.index].id
+  }
+
+  cloudinit = libvirt_cloudinit_disk.commoninit.id
+
+  console {
+    type        = "pty"
+    target_port = "0"
+    target_type = "serial"
+  }
+}
+
+# --- OUTPUTS REQUIRED BY THE BASH SCRIPT ---
+output "master_ip" {
+  value       = libvirt_domain.master.network_interface[0].addresses[0]
+  description = "The dynamically assigned IP of the Master node"
+}
+
+output "worker_ips" {
+  value       = [for worker in libvirt_domain.workers : worker.network_interface[0].addresses[0]]
+  description = "The dynamically assigned IPs of the Worker nodes"
+}
+
+
+infra/playbook.yml.template:
+
+---
+- name: Prepare and Configure Master Node
+  hosts: master
+  become: yes
+  tasks:
+    - name: Install required infrastructure packages
+      apt:
+        name: ['curl', 'jq', 'open-iscsi', 'nfs-common', 'wireguard-tools', 'chrony', 'ufw']
+        state: present
+        update_cache: yes
+
+    - name: Ensure chrony is running
+      systemd:
+        name: chrony
+        state: started
+        enabled: yes
+
+    - name: Disable swap memory (Kubernetes requirement)
+      command: swapoff -a
+      when: ansible_swaptotal_mb > 0
+
+    - name: Remove swap from /etc/fstab
+      replace:
+        path: /etc/fstab
+        regexp: '^([^#].*?\sswap\s+sw\s+.*)$'
+        replace: '# \1'
+
+    - name: Set vm.max_map_count for OpenSearch
+      sysctl:
+        name: vm.max_map_count
+        value: '262144'
+        state: present
+        sysctl_set: yes
+        reload: yes
+
+    - name: Configure UFW Firewall rules
+      ufw:
+        rule: allow
+        port: "{{ item.port }}"
+        proto: "{{ item.proto }}"
+      loop:
+        - { port: '22', proto: 'tcp' }
+        - { port: '80', proto: 'tcp' }
+        - { port: '443', proto: 'tcp' }
+        - { port: '6443', proto: 'tcp' }
+        - { port: '10250', proto: 'tcp' }
+        - { port: '8472', proto: 'udp' }
+        - { port: '51820', proto: 'udp' }
+    
+    - name: Enable UFW
+      ufw:
+        state: enabled
+        policy: allow # Allows internal routing while protecting inbound ports
+
+    - name: Install K3s server (Control Plane)
+      shell: curl -sfL https://get.k3s.io | sh -
+      args:
+        creates: /usr/local/bin/k3s
+
+    - name: Wait for K3s node-token to be generated
+      wait_for:
+        path: /var/lib/rancher/k3s/server/node-token
+
+    - name: Read K3s node-token
+      slurp:
+        src: /var/lib/rancher/k3s/server/node-token
+      register: node_token
+
+    - name: Store node-token as an Ansible fact
+      set_fact:
+        k3s_token: "{{ node_token.content | b64decode | trim }}"
+
+- name: Prepare and Configure Worker Nodes
+  hosts: workers
+  become: yes
+  tasks:
+    - name: Install required infrastructure packages
+      apt:
+        name: ['curl', 'jq', 'open-iscsi', 'nfs-common', 'wireguard-tools', 'chrony', 'ufw']
+        state: present
+        update_cache: yes
+
+    - name: Ensure chrony is running
+      systemd:
+        name: chrony
+        state: started
+        enabled: yes
+
+    - name: Disable swap memory (Kubernetes requirement)
+      command: swapoff -a
+      when: ansible_swaptotal_mb > 0
+
+    - name: Remove swap from /etc/fstab
+      replace:
+        path: /etc/fstab
+        regexp: '^([^#].*?\sswap\s+sw\s+.*)$'
+        replace: '# \1'
+
+    - name: Set vm.max_map_count for OpenSearch
+      sysctl:
+        name: vm.max_map_count
+        value: '262144'
+        state: present
+        sysctl_set: yes
+        reload: yes
+
+    - name: Configure UFW Firewall rules
+      ufw:
+        rule: allow
+        port: "{{ item.port }}"
+        proto: "{{ item.proto }}"
+      loop:
+        - { port: '22', proto: 'tcp' }
+        - { port: '80', proto: 'tcp' }
+        - { port: '443', proto: 'tcp' }
+        - { port: '6443', proto: 'tcp' }
+        - { port: '10250', proto: 'tcp' }
+        - { port: '8472', proto: 'udp' }
+        - { port: '51820', proto: 'udp' }
+
+    - name: Enable UFW
+      ufw:
+        state: enabled
+        policy: allow
+
+    - name: Install K3s agent and join the cluster
+      # The bash script injects the MASTER_IP variable before this runs
+      shell: |
+        curl -sfL https://get.k3s.io | K3S_URL=https://${MASTER_IP}:6443 K3S_TOKEN={{ hostvars[groups['master'][0]]['k3s_token'] }} sh -
+      args:
+        creates: /usr/local/bin/k3s
+
+
+infra/provider.tf.template:
+
+terraform {
+  required_providers {
+    libvirt = {
+      source  = "dmacvicar/libvirt"
+      version = "~> 0.7.1"
+    }
+  }
+}
+
+provider "libvirt" {
+  uri = "qemu+ssh://${HYPERVISOR_USER}@${HYPERVISOR_IP}:${HYPERVISOR_PORT}/system?keyfile=${SSH_PRIVATE_KEY_PATH}"
+}
+
+
+logstash.yml:
+
+# 1. Logstash config and pipeline
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: logstash-config
+data:
+  logstash.yml: |
+    path.config: /usr/share/logstash/pipeline
+  logstash.conf: |
+    input {
+      beats {
+        port => 5044
+      }
+    }
+    output {
+      opensearch {
+        hosts => ["https://opensearch:9200"]
+        user => "admin"
+        password => "${OPENSEARCH_PASSWORD}"
+        index => "%{[@metadata][beat]}-%{[@metadata][version]}-%{+YYYY.MM.dd}"
+        ssl => true
+        ssl_certificate_verification => false
+      }
+    }
+
+---
+# 2. Logstash Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: logstash
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: logstash
+  template:
+    metadata:
+      labels:
+        app: logstash
+    spec:
+      containers:
+      - name: logstash
+        image: opensearchproject/logstash-oss-with-opensearch-output-plugin:8.9.0
+        ports:
+        - containerPort: 5044
+        env:
+        - name: LS_JAVA_OPTS
+          value: "-Xmx512m -Xms512m"
+        - name: OPENSEARCH_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: stack-secrets
+              key: opensearch-password
+        volumeMounts:
+        - name: config-volume
+          mountPath: /usr/share/logstash/config/logstash.yml
+          subPath: logstash.yml
+          readOnly: true
+        - name: config-volume
+          mountPath: /usr/share/logstash/pipeline/logstash.conf
+          subPath: logstash.conf
+          readOnly: true
+      volumes:
+      - name: config-volume
+        configMap:
+          name: logstash-config
+
+---
+# 3. Inner cluster service for filebeat and metricbeat
+apiVersion: v1
+kind: Service
+metadata:
+  name: logstash-service
+spec:
+  type: ClusterIP
+  selector:
+    app: logstash
+  ports:
+    - port: 5044
+      targetPort: 5044
+
+
+metricbeat.yml:
+
+---
+# 1. Metricbeatin konfiguraatio
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: metricbeat-config
+data:
+  metricbeat.yml: |
+    metricbeat.modules:
+    - module: system
+      period: 10s
+      metricsets:
+        - cpu
+        - load
+        - memory
+        - network
+        - process
+        - process_summary
+        - uptime
+        - diskio
+      processes: ['.*']
+      process.include_top_n:
+        by_cpu: 5
+        by_memory: 5
+
+    output.logstash:
+      hosts: ["logstash-service:5044"]
+
+    logging.level: warning
+
+---
+# 2. Metricbeatin DaemonSet
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: metricbeat
+spec:
+  selector:
+    matchLabels:
+      app: metricbeat
+  template:
+    metadata:
+      labels:
+        app: metricbeat
+    spec:
+      serviceAccountName: beats-sa
+      containers:
+      - name: metricbeat
+        image: docker.elastic.co/beats/metricbeat:9.4.3
+        args: [
+          "-c", "/etc/metricbeat.yml",
+          "-e",
+          "--system.hostfs=/hostfs",
+        ]
+        securityContext:
+          runAsUser: 0
+        volumeMounts:
+        - name: config
+          mountPath: /etc/metricbeat.yml
+          readOnly: true
+          subPath: metricbeat.yml
+        - name: proc
+          mountPath: /hostfs/proc
+          readOnly: true
+        - name: cgroup
+          mountPath: /hostfs/sys/fs/cgroup
+          readOnly: true
+        - name: root
+          mountPath: /hostfs
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: metricbeat-config
+      - name: proc
+        hostPath:
+          path: /proc
+      - name: cgroup
+        hostPath:
+          path: /sys/fs/cgroup
+      - name: root
+        hostPath:
+          path: /
+
+
+opensearch.yml:
+
+---
+# 1. OpenSearch Configuration
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: opensearch-config
+data:
+  opensearch.yml: |
+    cluster.name: opensearch-cluster
+    node.roles: [ master, data, ingest ]
+    discovery.seed_hosts: opensearch-cluster-headless
+    cluster.initial_master_nodes: ["opensearch-0", "opensearch-1", "opensearch-2"]
+    network.host: 0.0.0.0
+
+    compatibility.override_main_response_version: true
+
+    plugins.security.ssl.transport.pemcert_filepath: /usr/share/opensearch/config/certs/transport.pem
+    plugins.security.ssl.transport.pemkey_filepath: /usr/share/opensearch/config/certs/transport-key.pem
+    plugins.security.ssl.transport.pemtrustedcas_filepath: /usr/share/opensearch/config/certs/root-ca.pem
+    plugins.security.ssl.transport.enforce_hostname_verification: false
+    plugins.security.ssl.transport.resolve_hostname: false
+
+    plugins.security.ssl.http.enabled: true
+    plugins.security.ssl.http.pemcert_filepath: /usr/share/opensearch/config/certs/http.pem
+    plugins.security.ssl.http.pemkey_filepath: /usr/share/opensearch/config/certs/http-key.pem
+    plugins.security.ssl.http.pemtrustedcas_filepath: /usr/share/opensearch/config/certs/root-ca.pem
+    plugins.security.allow_default_init_securityindex: true
+
+    plugins.security.authcz.admin_dn:
+      - 'CN=opensearch-transport,O=Fidos Oy,C=FI'
+    plugins.security.nodes_dn:
+      - 'CN=opensearch-transport,O=Fidos Oy,C=FI'
+      - 'CN=opensearch,OU=DEV,O=FIDOS,L=JYVASKYLA,ST=KESKIS,C=FI'
+      - 'CN=opensearchvara,OU=DEV,O=FIDOS,L=JYVASKYLA,ST=KESKIS,C=FI'
+      - 'CN=opensearchvara2,OU=DEV,O=FIDOS,L=JYVASKYLA,ST=KESKIS,C=FI'
+      - 'CN=opensearchdashboards,OU=DEV,O=FIDOS,L=JYVASKYLA,ST=KESKIS,C=FI'
+      - 'CN=logstash,OU=DEV,O=FIDOS,L=JYVASKYLA,ST=KESKIS,C=FI'
+
+---
+# 2. OpenSearch StatefulSet
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: opensearch
+spec:
+  serviceName: opensearch-cluster-headless
+  replicas: 3
+  selector:
+    matchLabels:
+      app: opensearch
+  template:
+    metadata:
+      labels:
+        app: opensearch
+    spec:
+      # Security context ensures correct file permissions for volumes
+      securityContext:
+        fsGroup: 1000
+      # Forced distribution across different nodes
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchExpressions:
+              - key: app
+                operator: In
+                values:
+                - opensearch
+            topologyKey: "kubernetes.io/hostname"
+      initContainers:
+      - name: init-sysctl
+        image: busybox:1.36
+        command:
+        - sysctl
+        - -w
+        - vm.max_map_count=262144
+        securityContext:
+          privileged: true
+      containers:
+      - name: opensearch
+        image: opensearchproject/opensearch:2.19.6
+        ports:
+        - containerPort: 9200
+          name: http
+        - containerPort: 9300
+          name: transport
+        env:
+        - name: node.name
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: OPENSEARCH_JAVA_OPTS
+          value: "-Xms1g -Xmx1g"
+        # Resource limits
+        resources:
+          requests:
+            cpu: "500m"
+            memory: "1500Mi"
+          limits:
+            cpu: "1"
+            memory: "2Gi"
+        volumeMounts:
+        - name: config-volume
+          mountPath: /usr/share/opensearch/config/opensearch.yml
+          subPath: opensearch.yml
+          readOnly: true
+        - name: internal-users-volume
+          mountPath: /usr/share/opensearch/config/opensearch-security/internal_users.yml
+          subPath: internal_users.yml
+          readOnly: true
+        - name: certs-volume
+          mountPath: /usr/share/opensearch/config/certs
+          readOnly: true
+        - name: opensearch-data
+          mountPath: /usr/share/opensearch/data
+      volumes:
+      - name: config-volume
+        configMap:
+          name: opensearch-config
+      - name: internal-users-volume
+        secret:
+          secretName: opensearch-internal-users
+      - name: certs-volume
+        secret:
+          secretName: opensearch-certs
+  volumeClaimTemplates:
+  - metadata:
+      name: opensearch-data
+    spec:
+      accessModes: [ "ReadWriteOnce" ]
+      resources:
+        requests:
+          storage: 50Gi
+
+---
+# 3. Headless Service for internal cluster networking
+apiVersion: v1
+kind: Service
+metadata:
+  name: opensearch-cluster-headless
+spec:
+  clusterIP: None
+  selector:
+    app: opensearch
+  ports:
+    - port: 9200
+      name: http
+      targetPort: 9200
+    - port: 9300
+      name: transport
+      targetPort: 9300
+
+---
+# 4. Service for other components (Logstash, Dashboards)
+apiVersion: v1
+kind: Service
+metadata:
+  name: opensearch
+spec:
+  type: ClusterIP
+  selector:
+    app: opensearch
+  ports:
+    - port: 9200
+      name: http
+
+
+prometheus.yml:
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+    scrape_configs:
+      - job_name: 'chainlink-service'
+        static_configs:
+          - targets: ['chainlink-service:6688']
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: prometheus
+  template:
+    metadata:
+      labels:
+        app: prometheus
+    spec:
+      containers:
+      - name: prometheus
+        image: prom/prometheus:v3.13.1
+        ports:
+        - containerPort: 9090
+        volumeMounts:
+        - name: config-volume
+          mountPath: /etc/prometheus/prometheus.yml
+          subPath: prometheus.yml
+          readOnly: true
+      volumes:
+      - name: config-volume
+        configMap:
+          name: prometheus-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus-service
+spec:
+  type: NodePort
+  selector:
+    app: prometheus
+  ports:
+    - port: 9090
+      targetPort: 9090
+      nodePort: 30090
+
+
+scripts/DEPRECATED_prepare_node.sh:
+
+#!/bin/bash
+
+# Define terminal colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m'
+
+# Resolve the repository root directory and navigate to it
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." &> /dev/null && pwd)"
+cd "$ROOT_DIR" || exit
+
+print_step() {
+    echo -e "\n${BLUE}==>${NC} ${GREEN}${1}${NC}"
+}
+print_warning() {
+    echo -e "${YELLOW}WARNING:${NC} ${1}"
+}
+
+if [ "$EUID" -ne 0 ]; then
+    echo -e "${RED}Error: Please run this script as root (e.g., sudo ./scripts/prepare_node.sh)${NC}"
+    exit 1
+fi
+
+print_step "Step 1/9: Updating system and installing base dependencies..."
+apt-get update && apt-get upgrade -y
+apt-get install -y curl wget git jq htop software-properties-common apt-transport-https ca-certificates
+
+print_step "Step 2/9: Installing networking, storage tools and time synchronization..."
+apt-get install -y wireguard-tools open-iscsi nfs-common util-linux chrony
+systemctl enable chrony
+systemctl start chrony
+
+print_step "Step 3/9: Disabling Swap (Kubernetes requirement)..."
+swapoff -a
+sed -i '/ swap / s/^\(.*\)$/#\1/g' /etc/fstab
+echo "Swap disabled."
+
+print_step "Step 4/9: Configuring sysctl for OpenSearch..."
+if grep -q "vm.max_map_count" /etc/sysctl.conf; then
+    sed -i 's/^.*vm.max_map_count.*/vm.max_map_count=262144/' /etc/sysctl.conf
+else
+    echo "vm.max_map_count=262144" >> /etc/sysctl.conf
+fi
+sysctl -p
+
+print_step "Step 5/9: Configuring UFW Firewall for K3s..."
+ufw allow 22/tcp
+ufw allow 80/tcp
+ufw allow 443/tcp
+ufw allow 6443/tcp
+ufw allow 8472/udp
+ufw allow 10250/tcp
+ufw allow 51820/udp
+ufw --force enable
+echo "Firewall rules applied."
+
+print_step "Step 6/9: Configuring CLI aliases (k = kubectl)..."
+cat <<EOF > /etc/profile.d/k8s_aliases.sh
+alias k='kubectl'
+EOF
+source /etc/profile.d/k8s_aliases.sh
+echo "Alias 'k' configured for kubectl."
+
+print_step "Step 7/9: Generating environment template..."
+if [ ! -f ".env" ] && [ -f ".env.template" ]; then
+    cp .env.template .env
+    chmod 600 .env
+    echo -e "${GREEN}Copied .env.template to .env with restrictive permissions (600).${NC}"
+else
+    echo "Skipping .env generation (.env already exists or .env.template is missing)."
+fi
+
+print_step "Step 8/9: Checking K3s and Kubectl status..."
+CLUSTER_READY=false
+
+if command -v k3s &> /dev/null; then
+    echo -e "${GREEN}✔ K3s executable found.${NC}"
+    if command -v kubectl &> /dev/null && kubectl get nodes &> /dev/null; then
+        echo -e "${GREEN}✔ Kubectl is working and communicating with the cluster.${NC}"
+        kubectl get nodes
+        CLUSTER_READY=true
+    else
+        print_warning "Kubectl cannot connect to the cluster. (If this is an agent node, this is normal)."
+    fi
+else
+    echo -e "${RED}❌ K3s IS NOT INSTALLED!${NC}"
+    echo -e "To install the K3s server (master node), run this command after this script finishes:"
+    echo -e "${YELLOW}curl -sfL https://get.k3s.io | sh -${NC}"
+fi
+
+print_step "Step 9/9: Installing CloudNativePG Operator..."
+if [ "$CLUSTER_READY" = true ]; then
+    echo "Cluster is ready. Installing CloudNativePG CRDs..."
+    kubectl apply --server-side -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.22/releases/cnpg-1.22.1.yaml
+    echo -e "${GREEN}CloudNativePG operator installed!${NC}"
+else
+    print_warning "Skipping CloudNativePG installation because K3s/Kubectl is not ready."
+    echo -e "Once you have installed K3s, you MUST run this manually to support Postgres databases:"
+    echo -e "${YELLOW}kubectl apply --server-side -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.22/releases/cnpg-1.22.1.yaml${NC}"
+fi
+
+echo -e "\n${BLUE}======================================================${NC}"
+echo -e "${GREEN}Node preparation completed successfully!${NC}"
+echo -e "${BLUE}======================================================${NC}\n"
+
+
+scripts/all_certs_generate.sh:
+
+#!/bin/bash
+
+# Define terminal colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+BLUE='\033[0;34m'
+NC='\033[0m'
+
+# Resolve the repository root directory
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." &> /dev/null && pwd)"
+CERTS_DIR="${ROOT_DIR}/certs"
+TMP_DIR="${ROOT_DIR}/tmp_certs"
+
+# Root CA settings
+CA_CN="Fidos Root CA"
+O="Fidos Oy"
+C="FI"
+DAYS=3650
+
+echo -e "${BLUE}==>${NC} ${GREEN}Initializing Certificate Generation...${NC}"
+
+# Create directories
+mkdir -p "$CERTS_DIR"
+mkdir -p "$TMP_DIR"
+cd "$TMP_DIR" || exit
+
+echo "1. Generating Root CA..."
+openssl genrsa -out rootCA.key 4096
+openssl req -x509 -new -nodes -key rootCA.key -sha256 -days $DAYS -out rootCA.crt \
+    -subj "/C=$C/O=$O/CN=$CA_CN"
+
+# Copy root CA to the final certs folder immediately
+cp rootCA.crt "$CERTS_DIR/root-ca.pem"
+
+# --- HELPER FUNCTION FOR CERTIFICATE GENERATION ---
+# Usage: gen_cert <file_prefix> <CommonName> <SAN_names_comma_separated>
+gen_cert() {
+    local PREFIX=$1
+    local CN=$2
+    local SANS=$3
+
+    local CERT_FILE="${CERTS_DIR}/${PREFIX}.pem"
+    local KEY_FILE="${CERTS_DIR}/${PREFIX}-key.pem"
+
+    echo "Generating: $CERT_FILE"
+
+    openssl genrsa -out "$KEY_FILE" 2048
+    openssl req -new -key "$KEY_FILE" -out temp.csr -subj "/C=$C/O=$O/CN=$CN"
+
+    # Format the SAN extension file
+    echo "subjectAltName = @alt_names" > extfile.cnf
+    echo "[alt_names]" >> extfile.cnf
+
+    # Split comma-separated SANs into lines
+    IFS=',' read -ra ADDR <<< "$SANS"
+    local count=1
+    for i in "${ADDR[@]}"; do
+        echo "DNS.$count = $i" >> extfile.cnf
+        count=$((count + 1))
+    done
+
+    openssl x509 -req -in temp.csr -CA rootCA.crt -CAkey rootCA.key -CAcreateserial \
+        -out "$CERT_FILE" -days 365 -sha256 -extfile extfile.cnf
+
+    rm temp.csr extfile.cnf
+}
+
+echo "2. Generating service certificates..."
+
+# OpenSearch Core (Transport & HTTP)
+# These names match what the opensearch.yml expects
+gen_cert "transport" "opensearch-transport" "opensearch-cluster-headless,opensearch-0,opensearch-1,opensearch-2,localhost"
+gen_cert "http" "opensearch-http" "opensearch,localhost"
+
+# OpenSearch Admin (For running securityadmin.sh if needed later)
+gen_cert "admin" "A" "localhost"
+
+# Other infrastructure components
+gen_cert "nodejs" "nodejs" "nodejs,localhost"
+gen_cert "postgres" "pg-0" "pg-0,pg-1,pg-2,localhost"
+gen_cert "chainlink" "chainlink" "chainlink,localhost"
+gen_cert "prometheus" "prometheus" "prometheus,localhost"
+gen_cert "portainer" "portainer" "portainer,localhost"
+gen_cert "filebeat" "filebeat" "filebeat,localhost"
+gen_cert "logstash" "logstash" "logstash,localhost"
+
+echo "3. Cleaning up temporary files..."
+cd "$ROOT_DIR" || exit
+rm -rf "$TMP_DIR"
+
+echo -e "${GREEN}All certificates successfully generated in the '${CERTS_DIR}' directory.${NC}"
+
+
+scripts/deploy_infra.sh:
+
+#!/bin/bash
+# Prepares and deploys the infrastructure layer using Terraform and Ansible.
+
+INFRA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../infra" &> /dev/null && pwd)"
+ENV_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." &> /dev/null && pwd)/.env"
+
+if [ ! -f "$ENV_FILE" ]; then
+    echo "Error: .env file not found."
+    exit 1
+fi
+
+# Load environment variables
+set -a
+source "$ENV_FILE"
+set +a
+
+cd "$INFRA_DIR" || exit
+
+echo "1. Templating Terraform files..."
+envsubst '${HYPERVISOR_USER} ${HYPERVISOR_IP} ${HYPERVISOR_PORT} ${SSH_PRIVATE_KEY_PATH}' < provider.tf.template > provider.tf
+envsubst '${SSH_PUBLIC_KEY_PATH}' < k3s.tf.template > k3s.tf
+
+echo "2. Applying Terraform infrastructure..."
+terraform init
+terraform apply -auto-approve
+
+echo "3. Extracting dynamic IPs..."
+export MASTER_IP=$(terraform output -raw master_ip)
+export WORKER_1_IP=$(terraform output -json worker_ips | jq -r '.[0]')
+export WORKER_2_IP=$(terraform output -json worker_ips | jq -r '.[1]')
+
+if [ -z "$MASTER_IP" ] || [ -z "$WORKER_1_IP" ]; then
+    echo "Error: Failed to fetch IPs from Terraform outputs."
+    exit 1
+fi
+
+echo "Master IP: $MASTER_IP"
+echo "Worker IPs: $WORKER_1_IP, $WORKER_2_IP"
+
+echo "Waiting for SSH to become available on the new nodes (45 seconds)..."
+sleep 45
+
+echo "4. Templating Ansible files..."
+envsubst '${MASTER_IP} ${WORKER_1_IP} ${WORKER_2_IP} ${HYPERVISOR_USER} ${HYPERVISOR_IP} ${HYPERVISOR_PORT} ${SSH_PRIVATE_KEY_PATH}' < inventory.ini.template > inventory.ini
+envsubst '${MASTER_IP}' < playbook.yml.template > playbook.yml
+
+echo "5. Running Ansible playbook..."
+export ANSIBLE_HOST_KEY_CHECKING=False
+ansible-playbook -i inventory.ini playbook.yml
+
+echo "======================================================"
+echo "Infrastructure deployment complete!"
+echo "Master Node IP: $MASTER_IP"
+echo "======================================================"
+echo "Next step: Establish your SSH tunnel to the Master IP"
+echo "and then run scripts/deploy_workloads.sh"
+
+
+scripts/deploy_workloads.sh:
+
+#!/bin/bash
+# Installs Kubernetes application-layer components in the correct order.
+
+# Resolve the absolute path to the repository root
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." &> /dev/null && pwd)"
+
+if [ ! -f "${ROOT_DIR}/.env" ]; then
+    echo "Error: .env file not found in ${ROOT_DIR}. Copy .env.template to .env and fill it out first."
+    exit 1
+fi
+
+echo "1. Generating certificates..."
+"${ROOT_DIR}/scripts/all_certs_generate.sh"
+
+echo "2. Importing base secrets to the cluster..."
+"${ROOT_DIR}/scripts/import_k8s_secrets.sh"
+
+echo "3. Installing CloudNativePG operator and database cluster..."
+kubectl apply --server-side -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.22/releases/cnpg-1.22.1.yaml
+kubectl apply -f "${ROOT_DIR}/db.yml"
+
+echo "Waiting for the database to be ready (this might take a moment)..."
+kubectl wait --for=condition=Ready pod -l cnpg.io/cluster=pg-cluster --timeout=300s
+
+echo "4. Generating Chainlink secrets from the database..."
+"${ROOT_DIR}/scripts/generate_chainlink_secrets.sh"
+
+echo "5. Installing the rest of the infrastructure components..."
+kubectl apply -f "${ROOT_DIR}/beats-rbac.yml"
+kubectl apply -f "${ROOT_DIR}/opensearch.yml"
+kubectl apply -f "${ROOT_DIR}/dashboards.yml"
+kubectl apply -f "${ROOT_DIR}/logstash.yml"
+kubectl apply -f "${ROOT_DIR}/filebeat.yml"
+kubectl apply -f "${ROOT_DIR}/metricbeat.yml"
+kubectl apply -f "${ROOT_DIR}/prometheus.yml"
+kubectl apply -f "${ROOT_DIR}/chainlink.yml"
+
+echo "Deployment complete! Check pod status with: kubectl get pods -A"
+
+
+scripts/generate_chainlink_secrets.sh:
+
+#!/bin/bash
+
+# Define terminal colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+BLUE='\033[0;34m'
+NC='\033[0m'
+
+# Resolve root directory dynamically
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." &> /dev/null && pwd)"
+ENV_FILE="${ROOT_DIR}/.env"
+
+# Load environment variables securely
+if [ -f "$ENV_FILE" ]; then
+    set -a
+    source "$ENV_FILE"
+    set +a
+else
+    echo -e "${RED}Error: .env file not found at ${ENV_FILE}!${NC}"
+    exit 1
+fi
+
+echo -e "${BLUE}==>${NC} ${GREEN}Fetching database password and generating Chainlink secret...${NC}"
+
+# Fetch the generated password from the CloudNativePG secret
+DB_PASS=$(kubectl get secret pg-cluster-app -o jsonpath="{.data.password}" 2>/dev/null | base64 -d)
+
+if [ -z "$DB_PASS" ]; then
+    echo -e "${RED}Error: Failed to fetch the database password.${NC}"
+    echo "Is CloudNativePG installed and db.yml applied?"
+    exit 1
+fi
+
+# Generate secret.toml dynamically in /tmp
+cat <<EOF > /tmp/secret.toml
+[Database]
+URL = 'postgresql://app:${DB_PASS}@pg-cluster-rw:5432/app'
+EOF
+
+# Apply directly to Kubernetes as a Secret
+kubectl create secret generic chainlink-secret-toml \
+  --from-file=secret.toml=/tmp/secret.toml \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+# Clean up temporary secret
+rm /tmp/secret.toml
+
+# Create API credentials
+echo -e "${CHAINLINK_API_EMAIL}\n${CHAINLINK_API_PASSWORD}" > /tmp/api.txt
+kubectl create secret generic api-credentials \
+  --from-file=api=/tmp/api.txt \
+  --dry-run=client -o yaml | kubectl apply -f -
+rm /tmp/api.txt
+
+# Create Keystore password
+echo -n "${CHAINLINK_KEYSTORE_PASSWORD}" > /tmp/password.txt
+kubectl create secret generic keystore-password \
+  --from-file=password=/tmp/password.txt \
+  --dry-run=client -o yaml | kubectl apply -f -
+rm /tmp/password.txt
+
+echo -e "${GREEN}Chainlink database secret successfully imported to the cluster!${NC}"
+
+echo "Generating Chainlink config.toml..."
+cat <<EOF > /tmp/config.toml
+[Log]
+Level = 'info'
+
+[WebServer]
+AllowOrigins = '\*'
+SecureCookies = false
+
+[WebServer.TLS]
+HTTPSPort = 0
+
+[[EVM]]
+ChainID = '${CHAINLINK_CHAIN_ID}'
+
+[[EVM.Nodes]]
+Name = 'Primary RPC'
+WSURL = '${WSURL}'
+HTTPURL = '${HTTPURL}'
+EOF
+
+# Export to cluster as a ConfigMap
+kubectl create configmap chainlink-config \
+  --from-file=config.toml=/tmp/config.toml \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+# Final cleanup
+rm /tmp/config.toml
+
+echo -e "${GREEN}Chainlink config generated and applied!${NC}"
+
+
+scripts/import_k8s_secrets.sh:
+
+#!/bin/bash
+
+# Define terminal colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+BLUE='\033[0;34m'
+NC='\033[0m'
+
+# Resolve directories
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." &> /dev/null && pwd)"
+ENV_FILE="${ROOT_DIR}/.env"
+CERTS_DIR="${ROOT_DIR}/certs"
+
+if [ ! -f "$ENV_FILE" ]; then
+    echo -e "${RED}Error: .env file not found in path ${ROOT_DIR}!${NC}"
+    exit 1
+fi
+
+if [ ! -d "$CERTS_DIR" ]; then
+    echo -e "${RED}Error: certs directory not found! Run all_certs_generate.sh first.${NC}"
+    exit 1
+fi
+
+# Load variables from .env securely
+set -a
+source "$ENV_FILE"
+set +a
+
+echo -e "${BLUE}==>${NC} ${GREEN}Importing secrets and certificates to Kubernetes...${NC}"
+
+# 1. Create the generic secret (Dashboards and Logstash read passwords from here)
+echo "Importing stack-secrets..."
+kubectl create secret generic stack-secrets \
+  --from-literal=opensearch-password="${OPENSEARCH_INITIAL_ADMIN_PASSWORD}" \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+# 2. Generate OpenSearch internal_users.yml on the fly with the secure hash
+echo "Importing OpenSearch internal users (hash)..."
+cat <<EOF > /tmp/internal_users.yml
+_meta:
+  type: "internalusers"
+  config_version: 2
+
+admin:
+  hash: "${OPENSEARCH_ADMIN_HASH}"
+  reserved: true
+  backend_roles:
+  - "admin"
+  description: "Admin user"
+EOF
+
+# Apply the generated file as a Kubernetes Secret
+kubectl create secret generic opensearch-internal-users \
+  --from-file=internal_users.yml=/tmp/internal_users.yml \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+# Clean up the temporary file
+rm /tmp/internal_users.yml
+
+# 3. Import Certificates
+# This matches the volumeMounts in opensearch.yml
+echo "Importing OpenSearch certificates..."
+kubectl create secret generic opensearch-certs \
+  --from-file="${CERTS_DIR}/root-ca.pem" \
+  --from-file="${CERTS_DIR}/transport.pem" \
+  --from-file="${CERTS_DIR}/transport-key.pem" \
+  --from-file="${CERTS_DIR}/http.pem" \
+  --from-file="${CERTS_DIR}/http-key.pem" \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+echo -e "${GREEN}Secrets and certificates successfully imported and secured in the cluster!${NC}"
+
+

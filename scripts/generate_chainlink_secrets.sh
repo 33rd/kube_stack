@@ -5,11 +5,18 @@ RED='\033[0;31m'
 GREEN='\033[0;32m'
 BLUE='\033[0;34m'
 NC='\033[0m'
-# Lataa ympäristömuuttujat
-if [ -f "../.env" ]; then
-    source ../.env
+
+# Resolve root directory dynamically
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." &> /dev/null && pwd)"
+ENV_FILE="${ROOT_DIR}/.env"
+
+# Load environment variables securely
+if [ -f "$ENV_FILE" ]; then
+    set -a
+    source "$ENV_FILE"
+    set +a
 else
-    echo -e "${RED}Error: .env file not found!${NC}"
+    echo -e "${RED}Error: .env file not found at ${ENV_FILE}!${NC}"
     exit 1
 fi
 
@@ -35,17 +42,17 @@ kubectl create secret generic chainlink-secret-toml \
   --from-file=secret.toml=/tmp/secret.toml \
   --dry-run=client -o yaml | kubectl apply -f -
 
-# Clean up
+# Clean up temporary secret
 rm /tmp/secret.toml
 
-# Luo API-kirjautumistiedot
+# Create API credentials
 echo -e "${CHAINLINK_API_EMAIL}\n${CHAINLINK_API_PASSWORD}" > /tmp/api.txt
 kubectl create secret generic api-credentials \
   --from-file=api=/tmp/api.txt \
   --dry-run=client -o yaml | kubectl apply -f -
 rm /tmp/api.txt
 
-# Luo lompakon salasana
+# Create Keystore password
 echo -n "${CHAINLINK_KEYSTORE_PASSWORD}" > /tmp/password.txt
 kubectl create secret generic keystore-password \
   --from-file=password=/tmp/password.txt \
@@ -75,12 +82,12 @@ WSURL = '${WSURL}'
 HTTPURL = '${HTTPURL}'
 EOF
 
-# Viedään klusteriin ConfigMapina
+# Export to cluster as a ConfigMap
 kubectl create configmap chainlink-config \
   --from-file=config.toml=/tmp/config.toml \
   --dry-run=client -o yaml | kubectl apply -f -
 
-# Siivous
+# Final cleanup
 rm /tmp/config.toml
 
 echo -e "${GREEN}Chainlink config generated and applied!${NC}"

@@ -1,7 +1,4 @@
 #!/bin/bash
-set -a
-source ../.env
-set +a
 
 # Define terminal colors
 RED='\033[0;31m'
@@ -20,12 +17,14 @@ if [ ! -f "$ENV_FILE" ]; then
 fi
 
 if [ ! -d "$CERTS_DIR" ]; then
-    echo -e "${RED}Error: certs directory not found! Run generate_all_certs.sh first.${NC}"
+    echo -e "${RED}Error: certs directory not found! Run all_certs_generate.sh first.${NC}"
     exit 1
 fi
 
-# Load variables from .env, ignoring commented lines
-export $(grep -v '^#' "$ENV_FILE" | xargs)
+# Load variables from .env securely
+set -a
+source "$ENV_FILE"
+set +a
 
 echo -e "${BLUE}==>${NC} ${GREEN}Importing secrets and certificates to Kubernetes...${NC}"
 

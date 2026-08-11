@@ -1,0 +1,131 @@
+---
+- name: Prepare and Configure Master Node
+  hosts: master
+  become: yes
+  tasks:
+    - name: Install required infrastructure packages
+      apt:
+        name: ['curl', 'jq', 'open-iscsi', 'nfs-common', 'wireguard-tools', 'chrony', 'ufw']
+        state: present
+        update_cache: yes
+
+    - name: Ensure chrony is running
+      systemd:
+        name: chrony
+        state: started
+        enabled: yes
+
+    - name: Disable swap memory (Kubernetes requirement)
+      command: swapoff -a
+      when: ansible_swaptotal_mb > 0
+
+    - name: Remove swap from /etc/fstab
+      replace:
+        path: /etc/fstab
+        regexp: '^([^#].*?\sswap\s+sw\s+.*)$'
+        replace: '# \1'
+
+    - name: Set vm.max_map_count for OpenSearch
+      sysctl:
+        name: vm.max_map_count
+        value: '262144'
+        state: present
+        sysctl_set: yes
+        reload: yes
+
+    - name: Configure UFW Firewall rules
+      ufw:
+        rule: allow
+        port: "{{ item.port }}"
+        proto: "{{ item.proto }}"
+      loop:
+        - { port: '22', proto: 'tcp' }
+        - { port: '80', proto: 'tcp' }
+        - { port: '443', proto: 'tcp' }
+        - { port: '6443', proto: 'tcp' }
+        - { port: '10250', proto: 'tcp' }
+        - { port: '8472', proto: 'udp' }
+        - { port: '51820', proto: 'udp' }
+    
+    - name: Enable UFW
+      ufw:
+        state: enabled
+        policy: allow # Allows internal routing while protecting inbound ports
+
+    - name: Install K3s server (Control Plane)
+      shell: curl -sfL https://get.k3s.io | sh -
+      args:
+        creates: /usr/local/bin/k3s
+
+    - name: Wait for K3s node-token to be generated
+      wait_for:
+        path: /var/lib/rancher/k3s/server/node-token
+
+    - name: Read K3s node-token
+      slurp:
+        src: /var/lib/rancher/k3s/server/node-token
+      register: node_token
+
+    - name: Store node-token as an Ansible fact
+      set_fact:
+        k3s_token: "{{ node_token.content | b64decode | trim }}"
+
+- name: Prepare and Configure Worker Nodes
+  hosts: workers
+  become: yes
+  tasks:
+    - name: Install required infrastructure packages
+      apt:
+        name: ['curl', 'jq', 'open-iscsi', 'nfs-common', 'wireguard-tools', 'chrony', 'ufw']
+        state: present
+        update_cache: yes
+
+    - name: Ensure chrony is running
+      systemd:
+        name: chrony
+        state: started
+        enabled: yes
+
+    - name: Disable swap memory (Kubernetes requirement)
+      command: swapoff -a
+      when: ansible_swaptotal_mb > 0
+
+    - name: Remove swap from /etc/fstab
+      replace:
+        path: /etc/fstab
+        regexp: '^([^#].*?\sswap\s+sw\s+.*)$'
+        replace: '# \1'
+
+    - name: Set vm.max_map_count for OpenSearch
+      sysctl:
+        name: vm.max_map_count
+        value: '262144'
+        state: present
+        sysctl_set: yes
+        reload: yes
+
+    - name: Configure UFW Firewall rules
+      ufw:
+        rule: allow
+        port: "{{ item.port }}"
+        proto: "{{ item.proto }}"
+      loop:
+        - { port: '22', proto: 'tcp' }
+        - { port: '80', proto: 'tcp' }
+        - { port: '443', proto: 'tcp' }
+        - { port: '6443', proto: 'tcp' }
+        - { port: '10250', proto: 'tcp' }
+        - { port: '8472', proto: 'udp' }
+        - { port: '51820', proto: 'udp' }
+
+    - name: Enable UFW
+      ufw:
+        state: enabled
+        policy: allow
+
+    - name: Install K3s agent and join the cluster
+      # The bash script injects the MASTER_IP variable before this runs
+      shell: |
+        curl -sfL https://get.k3s.io | K3S_URL=https://${MASTER_IP}:6443 K3S_TOKEN={{ hostvars[groups['master'][0]]['k3s_token'] }} sh -
+      args:
+        creates: /usr/local/bin/k3s

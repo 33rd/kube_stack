@@ -1,0 +1,14 @@
+[master]
+k3s-master ansible_host=${MASTER_IP} ansible_user=ubuntu
+
+[workers]
+k3s-worker-1 ansible_host=${WORKER_1_IP} ansible_user=ubuntu
+k3s-worker-2 ansible_host=${WORKER_2_IP} ansible_user=ubuntu
+
+[k3s_cluster:children]
+master
+workers
+
+[k3s_cluster:vars]
+ansible_ssh_private_key_file=${SSH_PRIVATE_KEY_PATH}
+ansible_ssh_common_args='-o StrictHostKeyChecking=no -o ProxyCommand="ssh -W %h:%p -q ${HYPERVISOR_USER}@${HYPERVISOR_IP} -p ${HYPERVISOR_PORT} -i ${SSH_PRIVATE_KEY_PATH} -o StrictHostKeyChecking=no"'

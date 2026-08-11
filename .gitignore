@@ -1,2 +1,19 @@
+# Environments and Secrets
 .env
 certs/*
+
+# Generated Infrastructure Files
+infra/provider.tf
+infra/k3s.tf
+infra/inventory.ini
+infra/playbook.yml
+
+# Terraform state and caches
+infra/.terraform/
+infra/.terraform.lock.hcl
+infra/terraform.tfstate
+infra/terraform.tfstate.backup
+infra/crash.log
+
+# Temporary files
+tmp_certs/

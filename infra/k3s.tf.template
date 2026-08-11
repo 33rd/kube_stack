@@ -1,0 +1,103 @@
+# Download the Ubuntu 22.04 LTS Cloud Image
+resource "libvirt_volume" "ubuntu_image" {
+  name   = "ubuntu-22.04-base.qcow2"
+  pool   = "default"
+  source = "https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64.disk1.img"
+  format = "qcow2"
+}
+
+# Master Node Volume (40GB)
+resource "libvirt_volume" "master_vol" {
+  name           = "k3s-master.qcow2"
+  pool           = "default"
+  base_volume_id = libvirt_volume.ubuntu_image.id
+  size           = 42949672960
+}
+
+# Worker Node Volumes (50GB each)
+resource "libvirt_volume" "worker_vol" {
+  count          = 2
+  name           = "k3s-worker-${count.index + 1}.qcow2"
+  pool           = "default"
+  base_volume_id = libvirt_volume.ubuntu_image.id
+  size           = 53687091200
+}
+
+# Cloud-Init Disk (Injects SSH keys)
+resource "libvirt_cloudinit_disk" "commoninit" {
+  name           = "commoninit.iso"
+  pool           = "default"
+  user_data      = templatefile("${path.module}/cloud_init.cfg", {
+    # SSH_PUBLIC_KEY_PATH is injected dynamically via envsubst
+    pubkey = file("${SSH_PUBLIC_KEY_PATH}")
+  })
+  
+  network_config = <<EOF
+version: 2
+ethernets:
+  ens3:
+    dhcp4: true
+EOF
+}
+
+# Master Virtual Machine
+resource "libvirt_domain" "master" {
+  name      = "k3s-master"
+  memory    = "4096"
+  vcpu      = 2
+  autostart = true
+
+  network_interface {
+    network_name   = "default"
+    wait_for_lease = true
+  }
+
+  disk {
+    volume_id = libvirt_volume.master_vol.id
+  }
+
+  cloudinit = libvirt_cloudinit_disk.commoninit.id
+
+  console {
+    type        = "pty"
+    target_port = "0"
+    target_type = "serial"
+  }
+}
+
+# Worker Virtual Machines
+resource "libvirt_domain" "workers" {
+  count     = 2
+  name      = "k3s-worker-${count.index + 1}"
+  memory    = "8192"
+  vcpu      = 4
+  autostart = true
+
+  network_interface {
+    network_name   = "default"
+    wait_for_lease = true
+  }
+
+  disk {
+    volume_id = libvirt_volume.worker_vol[count.index].id
+  }
+
+  cloudinit = libvirt_cloudinit_disk.commoninit.id
+
+  console {
+    type        = "pty"
+    target_port = "0"
+    target_type = "serial"
+  }
+}
+
+# --- OUTPUTS REQUIRED BY THE BASH SCRIPT ---
+output "master_ip" {
+  value       = libvirt_domain.master.network_interface[0].addresses[0]
+  description = "The dynamically assigned IP of the Master node"
+}
+
+output "worker_ips" {
+  value       = [for worker in libvirt_domain.workers : worker.network_interface[0].addresses[0]]
+  description = "The dynamically assigned IPs of the Worker nodes"
+}
