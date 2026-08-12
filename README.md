@@ -254,6 +254,16 @@ Run the automated deployment script from the root of the repository. This script
 
 Below are the most critical commands for day-to-day cluster administration.
 
+### SSH Tunnel & Connection Issues
+
+If `kubectl` cannot connect to the cluster or you get an "Address already in use" error when starting the SSH tunnel, a background process might be stuck holding port 6443 on your local machine.
+
+| Command | Description |
+| --- | --- |
+| `pkill -f "ssh -f -N -L 6443"` | Attempts to gracefully kill all background SSH tunnels forwarding port 6443. |
+| `sudo lsof -i :6443` | Finds the exact program and Process ID (PID) keeping the port busy. |
+| `kill -9 <PID>` | Force-kills the stuck process (replace `<PID>` with the number from the `lsof` command). |
+
 ### Application Management (Kubectl)
 
 | Command | Description |
