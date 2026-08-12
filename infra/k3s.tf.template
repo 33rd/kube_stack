@@ -45,6 +45,11 @@ resource "libvirt_domain" "master" {
   name      = "k3s-master"
   memory    = "4096"
   vcpu      = 2
+  
+  cpu {
+    mode = "host-passthrough"
+  }
+
   autostart = true
 
   network_interface {
@@ -71,6 +76,11 @@ resource "libvirt_domain" "workers" {
   name      = "k3s-worker-${count.index + 1}"
   memory    = "8192"
   vcpu      = 4
+
+  cpu {
+    mode = "host-passthrough"
+  }
+
   autostart = true
 
   network_interface {
