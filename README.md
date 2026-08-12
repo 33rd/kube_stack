@@ -45,6 +45,12 @@ Your local machine (where you run these scripts from) needs the following:
 ## Phase 1: Local Environment Preparation
 
 A fresh Linux/WSL instance requires specific tooling and an initial SSH connection to your hypervisor.
+###What is the Hypervisor and why do wI use this term?
+In virtualized infrastructure, a **Hypervisor** (also known as a Virtual Machine Monitor) is the physical host machine running low-level software—in our case, Linux with **KVM/libvirt**—that creates, runs, and manages virtual machines (VMs). 
+
+We refer to this host as the **Hypervisor** (or **Jump Host** / **Bastion**) because:
+1. **It hosts the infrastructure:** Terraform connects directly to its KVM daemon (`qemu+ssh://`) to provision the actual K3s Master and Worker VMs inside its private network.
+2. **It acts as a secure gateway:** The created K3s VMs live on an isolated internal bridge (e.g., `192.168.122.x`) on the host. To reach them from your local machine, all SSH and Kubernetes API traffic must pass through this physical host via SSH ProxyJump.
 
 ### 1. Install Required Tooling
 
@@ -71,7 +77,7 @@ ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N ""
 
 ### 3. Configure Initial Bastion SSH Access
 
-At this stage, you only know the IP address of your Hypervisor. Create or edit your SSH config:
+At this stage, you only know the IP address of your Hypervisor, the server that will be used to host the instances. Create or edit your SSH config:
 
 ```bash
 mkdir -p ~/.ssh
@@ -100,137 +106,95 @@ chmod 600 ~/.ssh/config
 
 ---
 
-## Phase 2: Infrastructure Provisioning
+## Phase 2: Automated Infrastructure & Cluster Deployment
 
-With the tooling installed and the hypervisor reachable, we will instruct Terraform to create the virtual machines.
-
-### 1. Create the Virtual Machines
-
-Navigate to the directory containing your Terraform files (e.g., `infra/`) and initialize the provider:
+With `.env` populated and local tooling installed, execute the automated infrastructure script from the root of the repository:
 
 ```bash
-terraform init
-terraform apply
+./scripts/deploy_infra.sh
 
 ```
 
-Review the planned changes and type `yes`.
+This script automatically:
 
-### 2. Retrieve Internal IP Addresses
+1. Generates `provider.tf` and `k3s.tf` from templates using your `.env` variables.
+2. Initializes and applies Terraform to create the K3s Master and Worker virtual machines.
+3. Dynamically fetches the assigned internal IP addresses from the hypervisor.
+4. Generates `inventory.ini` and `playbook.yml` with the dynamic IPs and SSH ProxyCommand rules.
+5. Runs the Ansible playbook to prepare the nodes (configuring firewall, disabling swap, setting sysctl parameters) and installing the K3s cluster.
 
-Once Terraform finishes, it will assign internal network IPs to your new virtual machines. Depending on your Terraform configuration, these will be printed as outputs in your terminal (e.g., `192.168.122.x`). Write down the IP addresses assigned to:
-
-* The Master Node
-* Worker Node 1
-* Worker Node 2
-
-*(If Terraform does not output them automatically, you can find them by logging into your hypervisor and running `virsh net-dhcp-leases default`).*
+At the end of the script output, note down the printed **Master Node IP** (e.g., `192.168.122.X`).
 
 ---
 
-## Phase 3: Finalize SSH Config & Install K3s
+## Phase 3: Kubectl Configuration & SSH Tunneling
 
-Now that the virtual machines exist and you know their IP addresses, you must update your local configurations so Ansible can connect to them.
+To manage the cluster with `kubectl` from your local machine, fetch the cluster configuration and open an SSH tunnel.
 
-### 1. Update SSH Config with Internal Nodes
+### 1. Fetch Kubeconfig via Jump Host
 
-Open your SSH config again:
-
-```bash
-nano ~/.ssh/config
-
-```
-
-Append the routing rules for the internal VMs. Replace the `<PLACEHOLDERS>` with the IPs you retrieved from Terraform:
-
-```sshconfig
-# Internal K3s Nodes (Routed through jump-host)
-Host k3s-master
-    HostName <MASTER_INTERNAL_IP>
-    User ubuntu
-    ProxyJump jump-host
-    IdentityFile ~/.ssh/id_ed25519
-
-Host k3s-worker-1
-    HostName <WORKER_1_INTERNAL_IP>
-    User ubuntu
-    ProxyJump jump-host
-    IdentityFile ~/.ssh/id_ed25519
-
-Host k3s-worker-2
-    HostName <WORKER_2_INTERNAL_IP>
-    User ubuntu
-    ProxyJump jump-host
-    IdentityFile ~/.ssh/id_ed25519
-
-# General rule for the internal KVM Subnet
-Host <KVM_SUBNET>.*
-    User ubuntu
-    ProxyJump jump-host
-    IdentityFile ~/.ssh/id_ed25519
-    StrictHostKeyChecking no
-    UserKnownHostsFile /dev/null
-
-```
-
-### 2. Update Ansible Inventory
-
-Open your `inventory.ini` file and replace the placeholder IP addresses with your new VM IPs.
-
-### 3. Run the Ansible Playbook
-
-With routing established, run the playbook to configure the operating systems and install the K3s cluster:
-
-```bash
-ansible-playbook -i inventory.ini playbook.yml
-
-```
-
----
-
-## Phase 4: Kubectl Configuration & SSH Tunneling
-
-To manage the Kubernetes cluster from your local machine, you must securely fetch the cluster authentication config and tunnel the API traffic.
-
-### 1. Fetch the Kubeconfig
-
-Run the following commands locally to fetch the config from the master node over SSH:
+Retrieve the cluster configuration from the Master node through your hypervisor jump host (replace `<MASTER_INTERNAL_IP>` with the IP output in Phase 2):
 
 ```bash
 mkdir -p ~/.kube
-ssh k3s-master "sudo cat /etc/rancher/k3s/k3s.yaml" > ~/.kube/config
+ssh -J jump-host ubuntu@<MASTER_INTERNAL_IP> "sudo cat /etc/rancher/k3s/k3s.yaml" > ~/.kube/config
 
 ```
 
-### 2. Point Kubectl to the Local Tunnel
+### 2. Point Kubectl to Localhost
 
-Modify the configuration so `kubectl` points to your `localhost` instead of the internal, unreachable master IP:
+Update the kubeconfig permissions and ensure it routes traffic locally:
 
 ```bash
-sed -i 's/127.0.0.1/127.0.0.1/g' ~/.kube/config  # If the fetched IP was different, replace the first IP with 127.0.0.1.
+sed -i 's/127.0.0.1/127.0.0.1/g' ~/.kube/config
 chmod 600 ~/.kube/config
 
 ```
 
 ### 3. Start the SSH Tunnel
 
-Establish a background SSH tunnel that forwards port `6443` from your local machine to the master node inside the hypervisor network:
+Establish a background SSH tunnel that forwards local port `6443` to the Master node inside the hypervisor network:
 
 ```bash
 ssh -f -N -L 6443:<MASTER_INTERNAL_IP>:6443 jump-host
 
 ```
 
-*(Tip: To make this persistent on reboot/terminal launch, add `pgrep -f "ssh -N jump-host" > /dev/null || ssh -f -N -L 6443:<MASTER_INTERNAL_IP>:6443 jump-host` to your `~/.bashrc`)*.
-
-Test your connection:
+Verify cluster connectivity:
 
 ```bash
 kubectl get nodes
 
 ```
 
-You should see all three nodes listed with a status of `Ready`.
+All three nodes (`k3s-master`, `k3s-worker-1`, `k3s-worker-2`) should show a `Ready` status.
+
+---
+
+## Phase 4: Deploying Workloads (Kube Stack)
+
+Run the automated workload deployment script to initialize certificates, databases, OpenSearch, and Chainlink:
+
+```bash
+./scripts/deploy_workloads.sh
+
+```
+
+This script sequentially:
+
+1. Generates local CA and service certificates (`scripts/all_certs_generate.sh`).
+2. Imports Kubernetes secrets and certificates (`scripts/import_k8s_secrets.sh`).
+3. Deploys the CloudNativePG operator and PostgreSQL cluster (`db.yml`).
+4. Waits for the PostgreSQL pods to reach `Ready` state.
+5. Dynamically extracts database credentials and configures Chainlink secrets (`scripts/generate_chainlink_secrets.sh`).
+6. Deploys OpenSearch, OpenSearch Dashboards, Logstash, Beats, Prometheus, and Chainlink.
+
+Verify that all pods are running across the cluster:
+
+```bash
+kubectl get pods -A
+
+```
 
 ---
 
