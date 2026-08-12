@@ -155,11 +155,11 @@ To manage the cluster with `kubectl` from your local machine, fetch the cluster 
 
 ### 1. Fetch Kubeconfig via Jump Host
 
-Retrieve the cluster configuration from the Master node through your hypervisor jump host (replace `<MASTER_INTERNAL_IP>` with the IP output in Phase 2):
+Retrieve the cluster configuration from the Master node through your hypervisor jump host (replace `<MASTER_INTERNAL_IP>` with the IP output in Phase 2 and the ssh key with your own, if needed):
 
 ```bash
 mkdir -p ~/.kube
-ssh -J jump-host ubuntu@<MASTER_INTERNAL_IP> "sudo cat /etc/rancher/k3s/k3s.yaml" > ~/.kube/config
+ssh -J jump-host ~/.ssh/id_ed25519 ubuntu@<MASTER_INTERNAL_IP> "sudo cat /etc/rancher/k3s/k3s.yaml" > ~/.kube/config
 
 ```
 
