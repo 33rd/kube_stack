@@ -16,10 +16,19 @@ echo "2. Importing base secrets to the cluster..."
 "${ROOT_DIR}/scripts/import_k8s_secrets.sh"
 
 echo "3. Installing CloudNativePG operator and database cluster..."
-kubectl apply --server-side -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.22/releases/cnpg-1.22.1.yaml
+kubectl apply --server-side -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.22/releases/cnpg-1.22.0.yaml
+
+echo "Waiting for CloudNativePG operator to be ready..."
+kubectl wait --for=condition=available --timeout=120s deployment/cnpg-controller-manager -n cnpg-system
+
 kubectl apply -f "${ROOT_DIR}/db.yml"
 
-echo "Waiting for the database to be ready (this might take a moment)..."
+echo "Waiting for PostgreSQL pod to be created (this might take a moment)..."
+until kubectl get pod -l cnpg.io/cluster=pg-cluster 2>/dev/null | grep -q "pg-cluster"; do
+  sleep 2
+done
+
+echo "Waiting for PostgreSQL pod to be Ready..."
 kubectl wait --for=condition=Ready pod -l cnpg.io/cluster=pg-cluster --timeout=300s
 
 echo "4. Generating Chainlink secrets from the database..."
