@@ -3,6 +3,14 @@
   hosts: master
   become: yes
   tasks:
+    - name: Wait for cloud-init to complete its background updates
+      command: cloud-init status --wait
+      changed_when: false
+
+    - name: Set unique hostname for Kubernetes
+      hostname:
+        name: "{{ inventory_hostname }}"
+
     - name: Install required infrastructure packages
       apt:
         name: ['curl', 'jq', 'open-iscsi', 'nfs-common', 'wireguard-tools', 'chrony', 'ufw']
@@ -46,7 +54,7 @@
         - { port: '10250', proto: 'tcp' }
         - { port: '8472', proto: 'udp' }
         - { port: '51820', proto: 'udp' }
-    
+
     - name: Enable UFW
       ufw:
         state: enabled
@@ -74,6 +82,14 @@
   hosts: workers
   become: yes
   tasks:
+    - name: Wait for cloud-init to complete its background updates
+      command: cloud-init status --wait
+      changed_when: false
+
+    - name: Set unique hostname for Kubernetes
+      hostname:
+        name: "{{ inventory_hostname }}"
+
     - name: Install required infrastructure packages
       apt:
         name: ['curl', 'jq', 'open-iscsi', 'nfs-common', 'wireguard-tools', 'chrony', 'ufw']

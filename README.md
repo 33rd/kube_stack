@@ -163,12 +163,10 @@ ssh -J jump-host ~/.ssh/id_ed25519 ubuntu@<MASTER_INTERNAL_IP> "sudo cat /etc/ra
 
 ```
 
-### 2. Point Kubectl to Localhost
+### 2. Kubectl permissions
 
-Update the kubeconfig permissions and ensure it routes traffic locally:
 
 ```bash
-sed -i 's/127.0.0.1/127.0.0.1/g' ~/.kube/config
 chmod 600 ~/.kube/config
 
 ```
