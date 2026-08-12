@@ -1,8 +1,8 @@
-# Download the Ubuntu 22.04 LTS Cloud Image
+# Download the Ubuntu 24.04 LTS Cloud Image
 resource "libvirt_volume" "ubuntu_image" {
-  name   = "ubuntu-22.04-base.qcow2"
+  name   = "ubuntu-24.04-base.img"
   pool   = "default"
-  source = "https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64.disk1.img"
+  source = "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img"
   format = "qcow2"
 }
 
