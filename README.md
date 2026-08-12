@@ -119,12 +119,13 @@ nano .env
 
 Fill in your hypervisor's SSH connection details (`HYPERVISOR_USER`, `HYPERVISOR_IP`, `HYPERVISOR_PORT`), your database passwords, and your Chainlink credentials.
 
-**Important (OpenSearch Admin Hash):** You must generate a secure bcrypt hash for the OpenSearch admin user. Run this command locally and paste the generated output into your `.env` file **enclosed in single quotes `''**`:
+**Note on OpenSearch Admin Hash:** You can keep the default hash in `.env` for now. Once the cluster is fully deployed in Phase 3, you can generate a custom password hash using:
 
 ```bash
 kubectl run hash-generator --rm -i --tty --image opensearchproject/opensearch:2.19.6 --restart=Never -- bash -c "sh /usr/share/opensearch/plugins/opensearch-security/tools/hash.sh -p YOUR_SECURE_PASSWORD"
 
 ```
+
 ---
 
 ## Phase 2: Automated Infrastructure & Cluster Deployment
