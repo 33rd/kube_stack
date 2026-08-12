@@ -74,7 +74,7 @@ ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N ""
 
 ```
 
-*(Ensure the contents of `~/.ssh/id_ed25519.pub` are added to the `~/.ssh/authorized_keys` file on your Hypervisor).*
+IMPORTANT!! Ensure the contents of `~/.ssh/id_ed25519.pub` are added to the `~/.ssh/authorized_keys` file on your Hypervisor
 
 ### 3. Configure Initial Bastion SSH Access
 
