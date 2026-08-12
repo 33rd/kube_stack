@@ -140,8 +140,7 @@
         policy: allow
 
     - name: Install K3s agent and join the cluster
-      # The bash script injects the MASTER_IP variable before this runs
-      shell: |
-        curl -sfL https://get.k3s.io | K3S_URL=https://${MASTER_IP}:6443 K3S_TOKEN={{ hostvars[groups['master'][0]]['k3s_token'] }} sh -
+      shell: >
+        curl -sfL https://get.k3s.io | K3S_URL=https://{{ hostvars[groups['master'][0]]['ansible_host'] }}:6443 K3S_TOKEN={{ hostvars[groups['master'][0]]['k3s_token'] }} sh -
       args:
         creates: /usr/local/bin/k3s
