@@ -8,5 +8,5 @@ terraform {
 }
 
 provider "libvirt" {
-  uri = "qemu+ssh://${HYPERVISOR_USER}@${HYPERVISOR_IP}:${HYPERVISOR_PORT}/system?keyfile=${SSH_PRIVATE_KEY_PATH}"
+  uri = "qemu+ssh://${HYPERVISOR_USER}@${HYPERVISOR_IP}:${HYPERVISOR_PORT}/system?keyfile=${SSH_PRIVATE_KEY_PATH}&no_verify=1"
 }
