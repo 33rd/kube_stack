@@ -44,12 +44,14 @@ Your local machine (where you run these scripts from) needs the following:
 
 ## Phase 1: Local Environment Preparation
 
-A fresh Linux/WSL instance requires specific tooling and an initial SSH connection to your hypervisor.
+A fresh Linux/WSL instance requires specific tooling, an initial SSH connection to your hypervisor, and environment configuration.
 
-### What is the Hypervisor and why do wI use this term?
-In virtualized infrastructure, a **Hypervisor** (also known as a Virtual Machine Monitor) is the physical host machine running low-level software—in our case, Linux with **KVM/libvirt**—that creates, runs, and manages virtual machines (VMs). 
+### What is the Hypervisor and why do I use this term?
+
+In virtualized infrastructure, a **Hypervisor** (also known as a Virtual Machine Monitor) is the physical host machine running low-level software—in our case, Linux with **KVM/libvirt**—that creates, runs, and manages virtual machines (VMs).
 
 We refer to this host as the **Hypervisor** (or **Jump Host** / **Bastion**) because:
+
 1. **It hosts the infrastructure:** Terraform connects directly to its KVM daemon (`qemu+ssh://`) to provision the actual K3s Master and Worker VMs inside its private network.
 2. **It acts as a secure gateway:** The created K3s VMs live on an isolated internal bridge (e.g., `192.168.122.x`) on the host. To reach them from your local machine, all SSH and Kubernetes API traffic must pass through this physical host via SSH ProxyJump.
 
@@ -74,7 +76,7 @@ ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N ""
 
 ```
 
-IMPORTANT!! Ensure the contents of `~/.ssh/id_ed25519.pub` are added to the `~/.ssh/authorized_keys` file on your Hypervisor
+**IMPORTANT!!** Ensure the contents of `~/.ssh/id_ed25519.pub` are added to the `~/.ssh/authorized_keys` file on your Hypervisor.
 
 ### 3. Configure Initial Bastion SSH Access
 
@@ -105,11 +107,9 @@ chmod 600 ~/.ssh/config
 
 ```
 
----
+### 4. Environment Configuration
 
-## Phase 1.5: Environment Configuration
-
-Before provisioning the infrastructure, create your local configuration file from the provided template:
+Before provisioning the infrastructure, create your local configuration file from the provided template. You only need to do this once.
 
 ```bash
 cp .env.template .env
@@ -119,7 +119,7 @@ nano .env
 
 Fill in your hypervisor's SSH connection details (`HYPERVISOR_USER`, `HYPERVISOR_IP`, `HYPERVISOR_PORT`), your database passwords, and your Chainlink credentials.
 
-**Note on OpenSearch Admin Hash:** You can keep the default hash in `.env` for now. Once the cluster is fully deployed in Phase 3, you can generate a custom password hash using:
+**Important - OpenSearch Hash:** You must generate a secure bcrypt hash for the OpenSearch admin user. You can keep the default hash in `.env` for now. Once the cluster is fully deployed in Phase 3, you can generate a custom password hash using the command below and paste the output into your `.env` file **enclosed in single quotes `''**`:
 
 ```bash
 kubectl run hash-generator --rm -i --tty --image opensearchproject/opensearch:2.19.6 --restart=Never -- bash -c "sh /usr/share/opensearch/plugins/opensearch-security/tools/hash.sh -p YOUR_SECURE_PASSWORD"
@@ -159,12 +159,11 @@ Retrieve the cluster configuration from the Master node through your hypervisor 
 
 ```bash
 mkdir -p ~/.kube
-ssh -J jump-host ~/.ssh/id_ed25519 ubuntu@<MASTER_INTERNAL_IP> "sudo cat /etc/rancher/k3s/k3s.yaml" > ~/.kube/config
+ssh -J jump-host -i ~/.ssh/id_ed25519 ubuntu@<MASTER_INTERNAL_IP> "sudo cat /etc/rancher/k3s/k3s.yaml" > ~/.kube/config
 
 ```
 
 ### 2. Kubectl permissions
-
 
 ```bash
 chmod 600 ~/.kube/config
@@ -193,7 +192,9 @@ All three nodes (`k3s-master`, `k3s-worker-1`, `k3s-worker-2`) should show a `Re
 
 ## Phase 4: Deploying Workloads (Kube Stack)
 
-Run the automated workload deployment script to initialize certificates, databases, OpenSearch, and Chainlink:
+The final phase is deploying the databases, search engines, and applications into the running cluster.
+
+Run the automated workload deployment script from the root of the repository to initialize certificates, databases, OpenSearch, and Chainlink. This script handles everything in the correct order:
 
 ```bash
 ./scripts/deploy_workloads.sh
@@ -213,38 +214,6 @@ Verify that all pods are running across the cluster:
 
 ```bash
 kubectl get pods -A
-
-```
-
----
-
-## Phase 5: Deploying Workloads (Kube Stack)
-
-The final phase is deploying the databases, search engines, and applications into the running cluster.
-
-### 1. Configure the Environment Variables
-
-Copy the environment template and fill it out:
-
-```bash
-cp .env.template .env
-nano .env
-
-```
-
-**Important - OpenSearch Hash:** You must generate a secure bcrypt hash for the OpenSearch admin user. Run this command locally, and paste the output into your `.env` file **enclosed in single quotes `''**`:
-
-```bash
-kubectl run hash-generator --rm -i --tty --image opensearchproject/opensearch:2.19.6 --restart=Never -- bash -c "sh /usr/share/opensearch/plugins/opensearch-security/tools/hash.sh -p YOUR_SECURE_PASSWORD"
-
-```
-
-### 2. Execute the Deployment Script
-
-Run the automated deployment script from the root of the repository. This script handles everything in the correct order: generating CA and service certificates, importing secrets, waiting for the PostgreSQL cluster to initialize, and deploying the rest of the stack (Chainlink, OpenSearch, etc.).
-
-```bash
-./scripts/deploy_workloads.sh
 
 ```
 
