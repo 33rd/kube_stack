@@ -107,6 +107,26 @@ chmod 600 ~/.ssh/config
 
 ---
 
+## Phase 1.5: Environment Configuration
+
+Before provisioning the infrastructure, create your local configuration file from the provided template:
+
+```bash
+cp .env.template .env
+nano .env
+
+```
+
+Fill in your hypervisor's SSH connection details (`HYPERVISOR_USER`, `HYPERVISOR_IP`, `HYPERVISOR_PORT`), your database passwords, and your Chainlink credentials.
+
+**Important (OpenSearch Admin Hash):** You must generate a secure bcrypt hash for the OpenSearch admin user. Run this command locally and paste the generated output into your `.env` file **enclosed in single quotes `''**`:
+
+```bash
+kubectl run hash-generator --rm -i --tty --image opensearchproject/opensearch:2.19.6 --restart=Never -- bash -c "sh /usr/share/opensearch/plugins/opensearch-security/tools/hash.sh -p YOUR_SECURE_PASSWORD"
+
+```
+---
+
 ## Phase 2: Automated Infrastructure & Cluster Deployment
 
 With `.env` populated and local tooling installed, execute the automated infrastructure script from the root of the repository:
