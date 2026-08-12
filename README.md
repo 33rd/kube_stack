@@ -45,7 +45,8 @@ Your local machine (where you run these scripts from) needs the following:
 ## Phase 1: Local Environment Preparation
 
 A fresh Linux/WSL instance requires specific tooling and an initial SSH connection to your hypervisor.
-###What is the Hypervisor and why do wI use this term?
+
+### What is the Hypervisor and why do wI use this term?
 In virtualized infrastructure, a **Hypervisor** (also known as a Virtual Machine Monitor) is the physical host machine running low-level software—in our case, Linux with **KVM/libvirt**—that creates, runs, and manages virtual machines (VMs). 
 
 We refer to this host as the **Hypervisor** (or **Jump Host** / **Bastion**) because:
