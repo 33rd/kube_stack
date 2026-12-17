@@ -1,260 +1,149 @@
-# Kube Stack - K3s Infrastructure & Workloads
+# kube_stack
 
-This repository contains the complete Infrastructure as Code (IaC) and Kubernetes manifests to deploy a highly available K3s cluster from scratch. The stack includes **OpenSearch**, **CloudNativePG (PostgreSQL)**, **Chainlink**, and comprehensive monitoring tools (**Prometheus**, **Elastic Beats**).
+Infrastructure as Code (IaC) and Kubernetes manifests for deploying a K3s cluster and stateful workloads on a KVM/libvirt host.
 
-The deployment is split into two logical layers:
+This project is a re-implementation of a production Docker Swarm stack (HAProxy, replicated PostgreSQL, Ceph, and blockchain nodes) migrated onto K3s with Terraform and Ansible. The focus is on repeatable provisioning, network isolation, and automated deployment of stateful services (CloudNativePG, OpenSearch, Prometheus, Elastic Beats, and Chainlink).
 
-1. **Infrastructure & OS Layer:** Provisioned via **Terraform** (creating KVM/libvirt virtual machines) and configured via **Ansible** (installing and clustering K3s).
-2. **Application Layer:** Managed via **Kubernetes Manifests** (`kubectl`) applied from your local management machine.
+The deployment is split into two layers:
 
----
+1. **Infrastructure and OS:** Terraform provisions KVM/libvirt VMs over `qemu+ssh://`, and Ansible configures the nodes and bootstraps K3s.
+2. **Workloads:** Kubernetes manifests are applied with `kubectl` from the local management machine over an SSH tunnel.
 
-## 🏗️ Architecture Overview
+## Architecture and trade-offs
 
-The infrastructure is designed to run on a Linux-based KVM/libvirt hypervisor. It deploys a 3-node cluster to ensure High Availability (HA) for stateful applications.
+The cluster runs three VMs on a single Linux KVM/libvirt host:
 
-* **1x Master Node (Control Plane):** Manages the cluster, API server, and lightweight workloads.
-* **2x Worker Nodes:** Dedicated to running heavy application workloads and database replicas.
+- **1 control plane (`k3s-master`):** runs the Kubernetes API server, cluster control plane, and lightweight workloads.
+- **2 workers (`k3s-worker-1`, `k3s-worker-2`):** run application workloads and database replicas.
 
-For security, the KVM virtual machines reside on an internal network. All traffic from your local management machine (e.g., WSL, macOS, or Linux desktop) is routed securely through a Bastion/Jump Host via SSH ProxyJump. Kubernetes API traffic is forwarded via a local SSH tunnel.
+Running a single control plane node on one physical host is an intentional resource trade-off for lab and testing use rather than full control-plane HA. Workload scheduling and database replication still run across the two worker nodes.
 
----
+All VMs sit on an isolated internal libvirt bridge (for example, `192.168.122.x`) with no direct external exposure. Terraform connects to the host over `qemu+ssh://`, Ansible reaches the VMs through the KVM host via SSH ProxyJump, and `kubectl` reaches the API server through a local SSH tunnel on port `6443`.
 
-## 📋 Prerequisites
+## Requirements
 
-Before starting, ensure your environments meet the following requirements.
+**KVM host:**
 
-### Hardware Requirements (Hypervisor)
+- Linux server running KVM/libvirt (Ubuntu 22.04/24.04 LTS or Debian 12)
+- 8+ CPU cores
+- 32 GB RAM minimum (64 GB recommended for the full stack)
+- 200 GB+ SSD/NVMe storage for the libvirt pool
 
-You need a physical server or a bare-metal cloud instance running a KVM/libvirt daemon.
+**Local management machine:**
 
-* **CPU:** 8+ Cores (Modern AMD or Intel)
-* **RAM:** 32GB+ Minimum (64GB+ Recommended for full stack + databases)
-* **Storage:** 200GB+ SSD/NVMe (Provisioned for the KVM storage pool)
-* **OS:** Ubuntu 22.04/24.04 LTS or Debian 12 recommended.
+- Linux or WSL2 (Ubuntu/Debian)
+- OpenSSH client and an SSH keypair with the public key in `~/.ssh/authorized_keys` on the KVM host
 
-### Software Requirements (Local Management Machine)
+## Configuration
 
-Your local machine (where you run these scripts from) needs the following:
-
-* A Linux environment (Ubuntu/Debian or WSL2 on Windows).
-* `ssh` client with a generated keypair.
-
----
-
-## Phase 1: Local Environment Preparation
-
-A fresh Linux/WSL instance requires specific tooling, an initial SSH connection to your hypervisor, and environment configuration.
-
-### What is the Hypervisor and why do I use this term?
-
-In virtualized infrastructure, a **Hypervisor** (also known as a Virtual Machine Monitor) is the physical host machine running low-level software—in our case, Linux with **KVM/libvirt**—that creates, runs, and manages virtual machines (VMs).
-
-We refer to this host as the **Hypervisor** (or **Jump Host** / **Bastion**) because:
-
-1. **It hosts the infrastructure:** Terraform connects directly to its KVM daemon (`qemu+ssh://`) to provision the actual K3s Master and Worker VMs inside its private network.
-2. **It acts as a secure gateway:** The created K3s VMs live on an isolated internal bridge (e.g., `192.168.122.x`) on the host. To reach them from your local machine, all SSH and Kubernetes API traffic must pass through this physical host via SSH ProxyJump.
-
-### 1. Install Required Tooling
-
-Clone this repository and run the setup script. This script installs Terraform, Ansible, `genisoimage` (required for KVM cloud-init), and `kubectl`.
+Clone the repository and install the local tooling (Terraform, Ansible, `genisoimage` for cloud-init, and `kubectl`):
 
 ```bash
 git clone https://github.com/33rd/kube_stack.git
 cd kube_stack
 chmod +x scripts/*.sh
 sudo ./scripts/setup_infra_wsl.sh
-
 ```
 
-### 2. Generate SSH Keys
-
-If you do not already have an SSH key on your local machine, generate one:
+If you do not already have a keypair, generate one and add `~/.ssh/id_ed25519.pub` to `~/.ssh/authorized_keys` on the KVM host:
 
 ```bash
 ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N ""
-
 ```
 
-**IMPORTANT!!** Ensure the contents of `~/.ssh/id_ed25519.pub` are added to the `~/.ssh/authorized_keys` file on your Hypervisor.
-
-### 3. Configure Initial Bastion SSH Access
-
-At this stage, you only know the IP address of your Hypervisor, the server that will be used to host the instances. Create or edit your SSH config:
-
-```bash
-mkdir -p ~/.ssh
-nano ~/.ssh/config
-
-```
-
-Add the entry for your Hypervisor (Jump Host):
+Add the KVM host as `jump-host` in `~/.ssh/config` (`chmod 600 ~/.ssh/config`):
 
 ```sshconfig
-# The Bastion / Hypervisor Host
 Host jump-host
     HostName <HYPERVISOR_PUBLIC_IP_OR_DOMAIN>
     User <HYPERVISOR_USER>
     Port <SSH_PORT>
     IdentityFile ~/.ssh/id_ed25519
-
 ```
 
-Secure the config file:
-
-```bash
-chmod 600 ~/.ssh/config
-
-```
-
-### 4. Environment Configuration
-
-Before provisioning the infrastructure, create your local configuration file from the provided template. You only need to do this once.
+Create `.env` from the template and populate `HYPERVISOR_USER`, `HYPERVISOR_IP`, `HYPERVISOR_PORT`, database passwords, and Chainlink credentials:
 
 ```bash
 cp .env.template .env
-nano .env
-
 ```
 
-Fill in your hypervisor's SSH connection details (`HYPERVISOR_USER`, `HYPERVISOR_IP`, `HYPERVISOR_PORT`), your database passwords, and your Chainlink credentials.
-
-**Important - OpenSearch Hash:** You must generate a secure bcrypt hash for the OpenSearch admin user. You can keep the default hash in `.env` for now. Once the cluster is fully deployed in Phase 3, you can generate a custom password hash using the command below and paste the output into your `.env` file **enclosed in single quotes `''**`:
+**OpenSearch password hash:** `.env` takes a bcrypt hash for the OpenSearch admin user. You can leave the placeholder during initial provisioning, then generate a custom hash once the cluster is reachable and paste it into `.env` wrapped in single quotes (`'...'`) so `$` characters in the bcrypt string are not expanded by the shell:
 
 ```bash
 kubectl run hash-generator --rm -i --tty --image opensearchproject/opensearch:2.19.6 --restart=Never -- bash -c "sh /usr/share/opensearch/plugins/opensearch-security/tools/hash.sh -p YOUR_SECURE_PASSWORD"
-
 ```
 
----
+## Provisioning
 
-## Phase 2: Automated Infrastructure & Cluster Deployment
-
-With `.env` populated and local tooling installed, execute the automated infrastructure script from the root of the repository:
+Run the infrastructure script from the repository root:
 
 ```bash
 ./scripts/deploy_infra.sh
-
 ```
 
-This script automatically:
+The script handles the full VM and cluster bootstrap:
 
-1. Generates `provider.tf` and `k3s.tf` from templates using your `.env` variables.
-2. Initializes and applies Terraform to create the K3s Master and Worker virtual machines.
-3. Dynamically fetches the assigned internal IP addresses from the hypervisor.
-4. Generates `inventory.ini` and `playbook.yml` with the dynamic IPs and SSH ProxyCommand rules.
-5. Runs the Ansible playbook to prepare the nodes (configuring firewall, disabling swap, setting sysctl parameters) and installing the K3s cluster.
+1. Renders `provider.tf` and `k3s.tf` from templates using `.env`.
+2. Runs Terraform to provision `k3s-master`, `k3s-worker-1`, and `k3s-worker-2`.
+3. Queries the hypervisor for the dynamically assigned internal VM IPs.
+4. Generates `inventory.ini` and `playbook.yml` with those IPs and SSH ProxyCommand settings.
+5. Runs Ansible to configure the OS (firewall, swap disabled, `sysctl`) and install K3s.
 
-At the end of the script output, note down the printed **Master Node IP** (e.g., `192.168.122.X`).
+Note the `k3s-master` internal IP printed at the end of the run.
 
----
+## Cluster access
 
-## Phase 3: Kubectl Configuration & SSH Tunneling
-
-To manage the cluster with `kubectl` from your local machine, fetch the cluster configuration and open an SSH tunnel.
-
-### 1. Fetch Kubeconfig via Jump Host
-
-Retrieve the cluster configuration from the Master node through your hypervisor jump host (replace `<MASTER_INTERNAL_IP>` with the IP output in Phase 2 and the ssh key with your own, if needed):
+Fetch kubeconfig from `k3s-master` via `jump-host` and open a background SSH tunnel for port `6443`:
 
 ```bash
 mkdir -p ~/.kube
 ssh -J jump-host -i ~/.ssh/id_ed25519 ubuntu@<MASTER_INTERNAL_IP> "sudo cat /etc/rancher/k3s/k3s.yaml" > ~/.kube/config
-
-```
-
-### 2. Kubectl permissions
-
-```bash
 chmod 600 ~/.kube/config
-
-```
-
-### 3. Start the SSH Tunnel
-
-Establish a background SSH tunnel that forwards local port `6443` to the Master node inside the hypervisor network:
-
-```bash
 ssh -f -N -L 6443:<MASTER_INTERNAL_IP>:6443 jump-host
-
 ```
 
-Verify cluster connectivity:
+Verify that all three nodes are `Ready`:
 
 ```bash
 kubectl get nodes
-
 ```
 
-All three nodes (`k3s-master`, `k3s-worker-1`, `k3s-worker-2`) should show a `Ready` status.
+## Workloads
 
----
-
-## Phase 4: Deploying Workloads (Kube Stack)
-
-The final phase is deploying the databases, search engines, and applications into the running cluster.
-
-Run the automated workload deployment script from the root of the repository to initialize certificates, databases, OpenSearch, and Chainlink. This script handles everything in the correct order:
+Deploy the application stack in dependency order:
 
 ```bash
 ./scripts/deploy_workloads.sh
-
 ```
 
-This script sequentially:
+Execution order inside `deploy_workloads.sh`:
 
-1. Generates local CA and service certificates (`scripts/all_certs_generate.sh`).
-2. Imports Kubernetes secrets and certificates (`scripts/import_k8s_secrets.sh`).
-3. Deploys the CloudNativePG operator and PostgreSQL cluster (`db.yml`).
-4. Waits for the PostgreSQL pods to reach `Ready` state.
-5. Dynamically extracts database credentials and configures Chainlink secrets (`scripts/generate_chainlink_secrets.sh`).
-6. Deploys OpenSearch, OpenSearch Dashboards, Logstash, Beats, Prometheus, and Chainlink.
+1. Generate local CA and service certificates (`scripts/all_certs_generate.sh`).
+2. Import Kubernetes secrets and certificates (`scripts/import_k8s_secrets.sh`).
+3. Deploy the CloudNativePG operator and PostgreSQL cluster (`db.yml`).
+4. Wait for the PostgreSQL pods to reach `Ready`.
+5. Extract database credentials and create Chainlink secrets (`scripts/generate_chainlink_secrets.sh`).
+6. Deploy OpenSearch, OpenSearch Dashboards, Logstash, Elastic Beats, Prometheus, and Chainlink.
 
-Verify that all pods are running across the cluster:
+Check workload status:
 
 ```bash
 kubectl get pods -A
-
 ```
 
----
+## Troubleshooting
 
-## 🛠️ Cheat Sheet & Troubleshooting
+### Stuck SSH tunnel on port 6443
 
-Below are the most critical commands for day-to-day cluster administration.
+If `kubectl` loses connectivity or opening the tunnel fails with `Address already in use`, a stale background SSH process is holding local port `6443`:
 
-### SSH Tunnel & Connection Issues
+```bash
+pkill -f "ssh -f -N -L 6443"
+```
 
-If `kubectl` cannot connect to the cluster or you get an "Address already in use" error when starting the SSH tunnel, a background process might be stuck holding port 6443 on your local machine.
+If the port is still occupied, inspect the PID and terminate it directly:
 
-| Command | Description |
-| --- | --- |
-| `pkill -f "ssh -f -N -L 6443"` | Attempts to gracefully kill all background SSH tunnels forwarding port 6443. |
-| `sudo lsof -i :6443` | Finds the exact program and Process ID (PID) keeping the port busy. |
-| `kill -9 <PID>` | Force-kills the stuck process (replace `<PID>` with the number from the `lsof` command). |
-
-### Application Management (Kubectl)
-
-| Command | Description |
-| --- | --- |
-| `kubectl get pods -A` | Lists all running application containers across the entire cluster. |
-| `kubectl get nodes -o wide` | Verifies node health, K3s versions, and internal IP allocations. |
-| `kubectl describe pod <pod-name>` | Shows detailed diagnostics for a specific pod (useful for `CrashLoopBackOff` errors). |
-| `kubectl logs -f <pod-name>` | Tails the stdout logs of a specific pod in real-time. |
-| `kubectl get pvc` | Lists Persistent Volume Claims (your stateful storage blocks). |
-| `kubectl delete pod <pod-name>` | Forces a pod to restart (Kubernetes will automatically recreate it). |
-
-### Infrastructure Management (Terraform)
-
-| Command | Description |
-| --- | --- |
-| `terraform plan` | Previews infrastructure changes without applying them. |
-| `terraform apply` | Executes infrastructure changes (e.g., provisioning more RAM/CPU to a worker). |
-| `terraform destroy` | **WARNING:** Completely deletes the KVM virtual machines and all stored data. |
-
-### OS & Node Management (Ansible)
-
-| Command | Description |
-| --- | --- |
-| `ansible all -i inventory.ini -m ping` | Verifies SSH and Python connectivity to all VMs. |
-| `ansible workers -i inventory.ini -a "uptime"` | Executes an ad-hoc command (like `uptime` or `df -h`) on all worker nodes. |
+```bash
+sudo lsof -i :6443
+kill -9 <PID>
+```
